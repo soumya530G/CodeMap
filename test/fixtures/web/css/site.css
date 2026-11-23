@@ -1,0 +1,6 @@
+@import "base.css";
+.btn { color: red }
+@media (min-width: 600px) {
+  .big { font-size: 2em }
+}
+#top { margin: 0 }

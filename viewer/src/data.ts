@@ -1,0 +1,79 @@
+export interface GNode {
+  id: string; kind: 'dir' | 'file' | 'symbol' | 'external' | 'endpoint'; name: string; path?: string;
+  lang?: string; symKind?: string; line?: number; endLine?: number; exported?: boolean; loc?: number;
+  raw?: RawDebug;
+}
+export interface RawDebug {
+  imports: { spec: string; names: string[]; line: number; usage?: Record<string, number[]>; resolved: string[]; external?: string; stdlib?: boolean; dir?: string; unresolved?: boolean }[];
+  routes: { method: string; path: string; written: string; line: number; handler?: string }[];
+  calls: { method: string; path: string; line: number; heuristic?: boolean }[];
+  mounts: { prefix: string; target?: string; line: number }[];
+}
+export interface GEdge {
+  from: string; to: string; kind: 'contains' | 'imports' | 'uses' | 'calls' | 'handles';
+  confidence: 'exact' | 'heuristic'; samePkg?: boolean; names?: string[]; lines?: number[];
+}
+export interface GraphStats { files: number; parsed: number; skippedByGitignore: number; skippedByPatterns: number; skippedTooBigOrMinified: number }
+export interface Graph { version: 1; root: string; stats?: GraphStats; nodes: GNode[]; edges: GEdge[] }
+
+export const LANG_NAMES: Record<string, string> = {
+  python: 'Python', go: 'Go', javascript: 'JavaScript', typescript: 'TypeScript', tsx: 'TSX', html: 'HTML', css: 'CSS', other: 'Other files',
+};
+
+export type ColorMode = 'type' | 'file';
+let mode: ColorMode = 'type';
+export const setColorMode = (m: ColorMode) => { mode = m; };
+
+// Known file types get a fixed, recognisable colour; any other extension gets a stable generated one.
+const EXT_COLOR: Record<string, string> = {
+  py: '#3b82f6', go: '#06b6d4', js: '#eab308', jsx: '#f59e0b', mjs: '#eab308', cjs: '#eab308',
+  ts: '#6366f1', tsx: '#8b5cf6', html: '#f97316', htm: '#f97316', css: '#ec4899',
+  json: '#84cc16', md: '#14b8a6', yaml: '#ef4444', yml: '#ef4444', sh: '#22c55e', sql: '#a855f7',
+  txt: '#78716c', mod: '#0891b2', sum: '#0e7490', svg: '#d946ef', png: '#d946ef', jpg: '#d946ef',
+};
+function hash(s: string) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+const hsl = (key: string) => `hsl(${hash(key) % 360} 70% 50%)`;
+
+export const colorOf = (n: GNode) => {
+  if (n.kind === 'dir') return '#10b981';
+  if (n.kind === 'external') return '#94a3b8';
+  const file = n.kind === 'symbol' ? `file:${n.path}` : n.id;
+  if (mode === 'file') return hsl(file);
+  const ext = (n.path ?? n.name).split('.').pop()!.toLowerCase();
+  return EXT_COLOR[ext] ?? hsl(ext);
+};
+
+export interface Index {
+  g: Graph;
+  byId: Map<string, GNode>;
+  children: Map<string, string[]>;           // contains: dir->dirs/files, file->symbols
+  imports: Map<string, GEdge[]>;             // file -> imports edges
+  uses: Map<string, GEdge[]>;                // file -> uses edges
+  importedBy: Map<string, GEdge[]>;          // file -> imports edges pointing AT it
+  calls: GEdge[];                            // file -> endpoint
+  handles: GEdge[];                          // endpoint -> handler symbol/file
+}
+
+export function index(g: Graph): Index {
+  const byId = new Map(g.nodes.map(n => [n.id, n]));
+  const children = new Map<string, string[]>();
+  const imports = new Map<string, GEdge[]>();
+  const uses = new Map<string, GEdge[]>();
+  const calls: GEdge[] = [], handles: GEdge[] = [];
+  const importedBy = new Map<string, GEdge[]>();
+  const push = <K, V>(m: Map<K, V[]>, k: K, v: V) => (m.get(k) ?? m.set(k, []).get(k)!).push(v);
+  // hierarchy is implied by paths: dir -> dirs/files, file -> its symbols
+  for (const n of g.nodes) {
+    if ((n.kind === 'dir' && n.path) || n.kind === 'file') {
+      const slash = (n.path ?? '').lastIndexOf('/');
+      push(children, `dir:${slash < 0 ? '.' : n.path!.slice(0, slash)}`, n.id);
+    } else if (n.kind === 'symbol') push(children, `file:${n.path}`, n.id);
+  }
+  for (const e of g.edges) {
+    if (e.kind === 'imports') { push(imports, e.from, e); push(importedBy, e.to, e); }
+    else if (e.kind === 'calls') calls.push(e);
+    else if (e.kind === 'handles') handles.push(e);
+    else push(uses, e.from, e);
+  }
+  return { g, byId, children, imports, uses, importedBy, calls, handles };
+}

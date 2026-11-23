@@ -1,0 +1,83 @@
+import { createServer, type Server } from 'node:http';
+import { gzipSync } from 'node:zlib';
+import { readFile } from 'node:fs/promises';
+import { join, extname, dirname, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { existsSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { analyze, type CachedFile, type Options } from './analyzer/analyze.js';
+import { langOf } from './analyzer/walk.js';
+
+const TYPES: Record<string, string> = {
+  '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json',
+};
+
+/** Start the visualizer server. `port` 0 picks a free port. Returns the server (so tests can close it) and the port. */
+export function serve(projectArg: string, port: number, baseOpts: Options = {}, quiet = false): Promise<{ server: Server; port: number }> {
+  const opts: Options = { ...baseOpts, cache: new Map<string, CachedFile>() }; // makes Refresh re-parse only changed files
+  const project = resolve(projectArg);
+  if (!existsSync(project) || !statSync(project).isDirectory()) {
+    console.error(`error: "${project}" is not a directory. Pass the path of a real project folder.`);
+    process.exit(1);
+  }
+  const dist = join(dirname(fileURLToPath(import.meta.url)), '..', 'viewer', 'dist');
+  // /source may only read code files the analyzer itself listed (so no .env, no keys, no files outside the project)
+  let known = new Set<string>();
+  const MAX_WINDOW = 400, MAX_BYTES = (opts.maxFileKB ?? 1000) * 1024;
+  const remember = (g: Awaited<ReturnType<typeof analyze>>) => { known = new Set(g.nodes.filter(n => n.kind === 'file' && n.lang).map(n => n.path!)); return g; };
+  const json = (res: import('node:http').ServerResponse, status: number, body: unknown) => {
+    res.statusCode = status; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body));
+  };
+  // DNS-rebinding guard: a web page you visit can make your browser talk to localhost under ANOTHER hostname. We only ever answer to
+  // localhost / 127.0.0.1 / [::1], so such a page gets a 403 instead of a way to read your files through /source.
+  const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+  const server = createServer(async (req, res) => {
+    try {
+      if (!LOCAL_HOST.test(String(req.headers.host ?? ''))) return json(res, 403, { error: 'codemap only answers to localhost' });
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      if (url.pathname === '/graph.json') {
+        res.setHeader('content-type', 'application/json');
+        const body = JSON.stringify(remember(await analyze(project, opts))); // re-analyzed on every load, so Refresh picks up edits
+        if (/\bgzip\b/.test(String(req.headers['accept-encoding']))) { res.setHeader('content-encoding', 'gzip'); res.end(gzipSync(body)); }
+        else res.end(body);
+        return;
+      }
+      if (url.pathname === '/source') {
+        // GET /source?path=<project-relative file>&from=<line>&to=<line>  ->  { path, abs, total, from, to, lines }
+        const rel = (url.searchParams.get('path') ?? '').replace(/\\/g, '/');
+        const bad = !rel || rel.includes('\0') || rel.startsWith('/') || /^[a-zA-Z]:/.test(rel) || rel.split('/').some(s => s === '..' || s === '');
+        if (bad) return json(res, 400, { error: 'bad path' });
+        if (!known.size) remember(await analyze(project, opts));           // asked before the page loaded the graph
+        if (!known.has(rel) || !langOf(rel)) return json(res, 404, { error: 'not a code file of this project' });
+        const abs = join(project, rel);
+        if (statSync(abs).size > MAX_BYTES) return json(res, 413, { error: 'file too big to show' });
+        const all = (await readFile(abs, 'utf8')).split(/\r?\n/);
+        if (all.length && all[all.length - 1] === '') all.pop();             // trailing newline is not a line
+        const total = all.length;
+        const asInt = (v: string | null, d: number) => (v !== null && /^\d+$/.test(v) ? Number(v) : d);
+        const from = Math.min(Math.max(asInt(url.searchParams.get('from'), 1), 1), Math.max(total, 1));
+        const to = Math.min(Math.max(asInt(url.searchParams.get('to'), from + MAX_WINDOW - 1), from), total, from + MAX_WINDOW - 1);
+        return json(res, 200, { path: rel, abs, total, from, to, truncated: to < Math.min(asInt(url.searchParams.get('to'), total), total), lines: all.slice(from - 1, to) });
+      }
+      const rel = normalize(url.pathname === '/' ? '/index.html' : url.pathname);
+      if (rel.includes('..')) { res.statusCode = 400; res.end(); return; }
+      const body = await readFile(join(dist, rel));
+      res.setHeader('content-type', TYPES[extname(rel)] ?? 'application/octet-stream');
+      res.end(body);
+    } catch (e) {
+      const isGraph = req.url?.startsWith('/graph.json');
+      res.statusCode = !isGraph && (e as NodeJS.ErrnoException).code === 'ENOENT' ? 404 : 500;
+      if (isGraph) res.setHeader('content-type', 'application/json');
+      res.end(isGraph ? JSON.stringify({ error: String(e) })
+        : res.statusCode === 404 ? 'not found (did you run `npm run build:viewer`?)' : String(e));
+    }
+  });
+  return new Promise((ok, fail) => {
+    server.once('error', e => fail((e as NodeJS.ErrnoException).code === 'EADDRINUSE' ? new Error(`port ${port} is already in use (try -p <another port>)`) : e));
+    server.listen(port, '127.0.0.1', () => {
+      const actual = (server.address() as { port: number }).port;
+      if (!quiet) console.log(`codemap → http://localhost:${actual}  (analyzing ${project})`);
+      ok({ server, port: actual });
+    });
+  });
+}

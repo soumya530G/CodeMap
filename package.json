@@ -1,0 +1,37 @@
+{
+  "name": "codemap",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic code explorer: folder tree, file-to-file relations and an API map, in your browser. No LLM, no network.",
+  "scripts": {
+    "analyze": "tsx src/cli.ts analyze",
+    "build:viewer": "vite build viewer",
+    "dev:viewer": "vite viewer",
+    "test": "tsx --test test/*.test.ts",
+    "serve": "tsx src/cli.ts serve",
+    "dev": "tsx src/dev.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/nunito": "^5.3.0",
+    "highlight.js": "^11.12.0",
+    "html-to-image": "^1.11.13",
+    "ignore": "^7.0.16",
+    "tree-sitter-wasms": "^0.1.12",
+    "web-tree-sitter": "^0.22.6"
+  },
+  "devDependencies": {
+    "@types/d3-hierarchy": "^3.1.7",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "@xyflow/react": "^13.0.2",
+    "d3-hierarchy": "^3.1.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  }
+}

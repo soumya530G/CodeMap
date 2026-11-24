@@ -1,6 +1,6 @@
 import type { SyntaxNode } from '../parser.js';
 import type { FileFacts } from '../types.js';
-import { collectUsage } from './usage.js';
+import { collectSelfRefs, collectUsage } from './usage.js';
 import { InstanceCollector, collectMembers } from './members.js';
 
 /** Python: import / from-import (incl. relative), top-level defs. */
@@ -81,6 +81,18 @@ export function extractPy(root: SyntaxNode, withMembers = true): FileFacts {
     topDef(n);
     if (n.type === 'if_statement' || n.type === 'try_statement') // defs under `if __name__` / try-except guards
       for (const c of n.namedChildren) if (c.type === 'block') for (const d of c.namedChildren) topDef(d);
+  }
+  if (withMembers) {
+    f.selfRefs = collectSelfRefs(root, new Set(f.defs.map(d => d.name).filter(n => !n.includes('.'))), importRanges, ['identifier'],
+      id => {                                                                       // obj.name and f(name=1): `name` isn't a reference
+        const p = id.parent;
+        return (p?.type === 'attribute' && p.childForFieldName('attribute')?.id === id.id) || (p?.type === 'keyword_argument' && p.childForFieldName('name')?.id === id.id);
+      },
+      id => {                                                                       // `def name` / `class Name` / `NAME = ...`: the definition itself
+        const p = id.parent;
+        return (!!p && (p.type === 'function_definition' || p.type === 'class_definition') && p.childForFieldName('name')?.id === id.id)
+          || (p?.type === 'assignment' && p.childForFieldName('left')?.id === id.id);
+      });
   }
   return f;
 }

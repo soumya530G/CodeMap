@@ -32,3 +32,16 @@ Ideas parked for later. Not planned, not scheduled.
 
 ## Packaging
 - A LICENSE file (author's choice) and, if it is ever published to npm, drop `"private": true` and add `files`/`repository` fields.
+
+## AI, the codemap way: our own MCP server
+- For people who want AI in this, ship a **local MCP server** (stdio, read-only) instead of building a chat of our own. Any MCP client (Claude Code, Cursor, an IDE) can then
+  ask codemap for exact facts, and the answers are checkable because every tool returns the files, lines and confidence it is based on.
+- Tools would mirror the questions mode in TODO.md (items 25-31): `find_symbol`, `who_uses` / `blast_radius`, `path_between`, `trace_endpoint` (UI -> API -> handler -> database),
+  `dead_code`, `cycles`, `rule_violations`, `file_summary` (what it defines, uses, and who uses it), `read_code` (a slice, with the same path restrictions as `/source`).
+- Safety: read-only, project folder only, same Host/path rules, no network; the default product stays deterministic and LLM-free. We never ship or call a model ourselves.
+- Why this and not a built-in chat: AI tools are good at explaining but guess at structure; codemap is exact at structure. Put together, the AI can say *why* with *facts*.
+
+## Learnings tab: AI part
+- With the MCP server (see above) an AI client could use the concept hits as a map for review: explain a concept in the user's own words, suggest a better approach for a hit,
+  and look at the risky-and-untested shortlist for bugs and security gaps tests missed. Always with the file/line evidence, and marked as AI-made so it is never mistaken
+  for a deterministic finding.

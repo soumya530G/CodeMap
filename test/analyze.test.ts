@@ -129,7 +129,21 @@ test('web: HTML class/id usages link to CSS rules (through @import and inside @m
   assert.ok(!g.edges.some(e => e.to.endsWith('.unstyled-thing')));
 });
 
+/**
+ * These tests need files that the fixture's own .gitignore files ignore (generated/, *.log, sub/secret.py). Git ignores them too,
+ * so a fresh clone does not contain them: create them here, so the tests work everywhere (they stay untracked).
+ */
+async function ensureIgnoredFixtureFiles() {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const dir = 'test/fixtures/ignore';
+  mkdirSync(`${dir}/generated`, { recursive: true }); mkdirSync(`${dir}/sub`, { recursive: true });
+  writeFileSync(`${dir}/generated/x.py`, 'def g(): pass\n');
+  writeFileSync(`${dir}/debug.log`, 'hi\n');
+  writeFileSync(`${dir}/sub/secret.py`, 'x=1\n');
+}
+
 test('ignore: root + nested .gitignore, negation, config patterns, minified files', async () => {
+  await ensureIgnoredFixtureFiles();
   const g = await analyze('test/fixtures/ignore');
   const ids = new Set(g.nodes.map(n => n.id));
   assert.ok(ids.has('file:a.py') && ids.has('file:sub/ok.py'));
@@ -144,6 +158,7 @@ test('ignore: root + nested .gitignore, negation, config patterns, minified file
 });
 
 test('ignore: respectGitignore=false includes ignored files', async () => {
+  await ensureIgnoredFixtureFiles();
   const g = await analyze('test/fixtures/ignore', { respectGitignore: false });
   assert.ok(g.nodes.some(n => n.id === 'file:generated/x.py'));
   assert.ok(!g.nodes.some(n => n.id === 'file:skipme/z.py'), 'config patterns still apply');

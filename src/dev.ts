@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 
 const args = process.argv.slice(2);
 const procs = [
-  spawn('npx', ['tsx', 'src/cli.ts', 'serve', ...args], { stdio: 'inherit' }),
+  spawn('npx', ['tsx', 'src/cli.ts', 'serve', '--no-open', ...args], { stdio: 'inherit' }),   // you open the hot-reload page (5173) yourself
   spawn('npx', ['vite', 'viewer'], { stdio: 'inherit' }),
 ];
 const stop = () => procs.forEach(p => p.kill());

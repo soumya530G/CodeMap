@@ -279,6 +279,14 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
     }
   }
 
+  // ---- same-file references (JS/TS/Python from the syntax tree): `foo()` calling a function defined in the same file ----
+  for (const [f, fx] of facts) {
+    for (const [name, lines] of Object.entries(fx.selfRefs ?? {})) {
+      if (!nodes.has(symId(f, name))) continue;
+      for (const l of lines) addEdge({ from: fileId(f), to: symId(f, name), kind: 'uses', confidence: 'exact', sameFile: true, names: [name] }, l);
+    }
+  }
+
   // ---- Go: references to other files of the SAME package (no import involved) ---------------------
   // A package-level func/type/var/const used by name in a sibling file. Exact unless the file also declares that name
   // locally (parameter, `:=`, `var`) or several files of the package define it (build-tag variants): then heuristic.
@@ -304,7 +312,13 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
     const own = new Set(fx.defs.map(d => d.name)), local = new Set(fx.goLocal);
     for (const [name, lines] of Object.entries(fx.goIdents)) {
       const t = defs.get(name);
-      if (!t || t === f || own.has(name)) continue;
+      if (own.has(name)) {                                                         // defined right here: a same-file reference
+        const def = fx.defs.find(d => d.name === name && d.symKind !== 'method');
+        const ls = lines.filter(l => l !== def?.line);                              // not the `func name(` line itself
+        if (def && ls.length) for (const l of ls) addEdge({ from: fileId(f), to: symId(f, name), kind: 'uses', confidence: local.has(name) ? 'heuristic' : 'exact', sameFile: true, names: [name] }, l);
+        continue;
+      }
+      if (!t || t === f) continue;
       const confidence = local.has(name) || dup.has(name) ? 'heuristic' : 'exact';
       for (const l of lines) addEdge({ from: fileId(f), to: symId(t, name), kind: 'uses', confidence, samePkg: true, names: [name] }, l);
       addEdge({ from: fileId(f), to: fileId(t), kind: 'imports', confidence, samePkg: true, names: [name] }, lines[0]);

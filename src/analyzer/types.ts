@@ -31,6 +31,7 @@ export interface GEdge {
   kind: EdgeKind;
   confidence: 'exact' | 'heuristic';
   samePkg?: boolean;   // Go: reference to another file of the SAME package (no import involved)
+  sameFile?: boolean;  // a reference to something defined in the SAME file (kept for call/impact queries; hidden from the box rows)
   names?: string[];    // imported names (imports edges)
   lines?: number[];    // lines in `from` where it happens
 }
@@ -82,6 +83,7 @@ export interface RawMember { ident: string; member: string; line: number }
 export interface RawInstance { v: string; cls: string; pkg?: string }
 
 export interface FileFacts {
+  selfRefs?: Record<string, number[]>;   // name defined in THIS file -> lines where it is referenced (function-level callers need same-file calls)
   goIdents?: Record<string, number[]>;  // Go: candidate package-level references (name -> first lines), see go-idents.ts
   goLocal?: string[];                   // Go: names this file also declares locally (references to them are heuristic)
   members?: RawMember[];

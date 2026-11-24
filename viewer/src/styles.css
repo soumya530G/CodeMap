@@ -335,3 +335,7 @@ main { flex: 1; min-height: 0; position: relative; }
 
 /* a hovered row lights up the box it leads to (blue); the clicked/current one keeps the yellow halo */
 .react-flow__node.peek .card { box-shadow: 0 0 0 5px color-mix(in srgb, var(--blue) 65%, transparent), var(--shadow); transition: box-shadow .12s; }
+
+/* emoji-only buttons: the meaning is in the hover tooltip, the interface stays quiet */
+.tool.tidy, .tool.clear-all { font-size: 17px; padding: 3px 12px 1px; line-height: 1.2; }
+nav .colour-btn { font-size: 16px; padding: 5px 12px 3px; }

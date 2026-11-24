@@ -36,7 +36,7 @@ export class Browser {
   }
 
   /** Navigate and wait until `ready()` (a JS expression) is truthy, or time out. */
-  async goto(url: string, ready = 'document.querySelector(".tnode, .react-flow__node, .msg")') {
+  async goto(url: string, ready = 'document.querySelector(".tnode, .react-flow__node, .msg:not(.boot)")') {
     await this.send('Page.navigate', { url });
     await this.waitFor(ready, 20000);
   }

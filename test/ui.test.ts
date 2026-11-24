@@ -3,6 +3,8 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execSync } from 'node:child_process';
 import type { Server } from 'node:http';
+import { cpSync, mkdirSync, rmSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { serve } from '../src/serve.js';
 import { Browser, findChromium } from './helpers/browser.js';
 
@@ -10,8 +12,11 @@ const chromium = findChromium();
 const skip = chromium ? false : 'no Chromium found';
 let b: Browser; let api = ''; let prefix = ''; let gopkg = ''; let methods = ''; let ov = ''; let many = ''; const servers: Server[] = [];
 
+const HOME = resolve('test/.tmp-home-ui');                 // where the servers keep saved state during these tests (never your real one)
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 before(async () => {
   if (skip) return;
+  process.env.CODEMAP_HOME = HOME; rmSync(HOME, { recursive: true, force: true });
   execSync('npx vite build viewer', { stdio: 'ignore' });              // the server serves viewer/dist
   for (const [dir, set] of [['test/fixtures/api', (u: string) => (api = u)], ['test/fixtures/prefix', (u: string) => (prefix = u)], ['test/fixtures/gopkg', (u: string) => (gopkg = u)], ['test/fixtures/methods', (u: string) => (methods = u)], ['test/fixtures/overview', (u: string) => (ov = u)], ['test/fixtures/many', (u: string) => (many = u)]] as const) {
     const { server, port } = await serve(dir, 0, {}, true);
@@ -19,11 +24,17 @@ before(async () => {
   }
   b = await Browser.launch(chromium!);
 });
-after(async () => { await b?.close(); servers.forEach(s => s.close()); });
+after(async () => { await b?.close(); servers.forEach(s => s.close()); delete process.env.CODEMAP_HOME; rmSync(HOME, { recursive: true, force: true }); rmSync('test/.tmp-state-ui', { recursive: true, force: true }); });
 
-/** Load a page with clean browser storage (filters/colour are remembered between loads). */
+/**
+ * Load a page with nothing remembered: browser storage and the server's saved state are wiped first. We visit a blank 404 page of
+ * the same site (not the app), so nothing can save state in the gap between wiping and loading.
+ */
 async function fresh(url: string, ready?: string) {
-  await b.goto(url); await b.eval('localStorage.clear()'); await b.goto(url, ready);
+  await b.goto(new URL('/__blank', url).href, 'document.body');
+  await b.eval('localStorage.clear()');
+  rmSync(HOME, { recursive: true, force: true });
+  await b.goto(url, ready);
 }
 const activeTab = () => b.eval<string>(`document.querySelector('nav button.on')?.textContent ?? ''`);
 const search = async (q: string) => { await b.type('.search input', q); await b.waitFor(`document.querySelector('.results .hit')`); await b.key('Enter'); };
@@ -231,6 +242,7 @@ test('Start here: "Explore on my own" is remembered for the project, and 🏠 St
   await fresh(`${api}/`, `document.querySelector('.start')`);
   await b.click('.start-own');
   await b.waitFor(`!document.querySelector('.start')`);
+  await sleep(500);
   await b.goto(`${api}/`);                                                                // reload: still closed
   await b.eval(`new Promise(r => setTimeout(r, 500))`);
   assert.equal(await b.eval(`!!document.querySelector('.start')`), false);
@@ -383,6 +395,7 @@ const pill = `(document.querySelector('.prog .num')?.textContent ?? '')`;
 test('Progress: the header pill counts the code files you have opened, once each, and not other files', { skip }, async () => {
   await fresh(`${ov}/?file=file:js/app.js`, `document.querySelector('.card')`);
   await b.waitFor(`${pill}.includes('1 / 7')`);
+  await sleep(500);
   await b.goto(`${ov}/?file=file:js/app.js`, `document.querySelector('.card')`);        // reload: remembered, and opening it again doesn't double count
   await b.waitFor(`${pill}.includes('1 / 7')`);
   await fresh(`${ov}/?file=file:docs/readme.md`, `document.querySelector('.card')`);
@@ -410,6 +423,7 @@ test('Progress: finishing a folder celebrates once (toast + gold ring); start ov
   assert.match(await b.eval<string>(`document.querySelector('.toast').innerText`), /explored every file in js\//);
   await b.click('nav button', 'Tree');
   await b.waitFor(`document.querySelector('.tnode .ring.full')`);
+  await sleep(500);
   await b.goto(`${ov}/?file=file:js/util.js`, `document.querySelector('.card')`);       // revisit: already celebrated
   await b.eval(`new Promise(r => setTimeout(r, 500))`);
   assert.equal(await b.eval(`!!document.querySelector('.toast')`), false, 'celebrated once only');
@@ -547,8 +561,8 @@ test('Switching colour mode keeps every box, arrow and trail stop (and recolours
   const colors = `[...document.querySelectorAll('.react-flow__node .card-head')].map(h => h.style.background)`;
   const strokes = `[...document.querySelectorAll('.react-flow__edge .react-flow__edge-path')].map(p => p.style.stroke)`;
   const before = { head: await b.eval<string[]>(colors), stroke: await b.eval<string[]>(strokes), trail: await b.eval<string[]>(stops) };
-  await b.click('nav button', 'by type');                                              // -> "per file"
-  await b.waitFor(`document.querySelector('nav').textContent.includes('per file')`);
+  await b.click('.colour-btn');                                                        // -> a colour for every file
+  await b.waitFor(`document.querySelector('.colour-btn').dataset.mode === 'file'`);
   assert.equal(await b.eval(`document.querySelectorAll('.react-flow__node').length`), 3, 'no box was lost');
   assert.equal(await b.eval(`document.querySelectorAll('.react-flow__edge').length`), 2, 'no arrow was lost');
   assert.deepEqual(await b.eval(stops), before.trail, 'the trail is untouched');
@@ -562,6 +576,7 @@ test('The toolbar and trail fold away behind a small chevron, remembered, and th
   await b.waitFor(`!document.querySelector('.canvas-bar .tidy') && !document.querySelector('.trail')`);
   await clickRow('items');                                                              // still works, and is still a step
   await b.waitFor(`document.querySelectorAll('.react-flow__node').length === 2`);
+  await sleep(500);
   await b.goto(`${prefix}/?file=file:py/main.py`, `document.querySelector('.card')`);   // reload: still folded
   await b.eval(`new Promise(r => setTimeout(r, 400))`);
   assert.equal(await b.eval(`!!document.querySelector('.canvas-bar .tidy')`), false);
@@ -575,4 +590,70 @@ test('The project name is not next to the logo any more: it is in the tab title 
   assert.match(await b.eval<string>(`document.title`), /codemap · api/);
   assert.equal(await b.eval(`document.querySelector('.prog .pname').textContent`), 'api');
   assert.match(await b.eval<string>(`document.querySelector('.prog').title`), /files read/);
+});
+
+
+// ───────────────────────── saved state lives with the server, per project ─────────────────────────
+test('Saved state: your progress survives the server coming back on a different port', { skip }, async () => {
+  await fresh(`${ov}/?file=file:js/app.js`, `document.querySelector('.card')`);
+  await b.waitFor(`${pill}.includes('1 / 7')`);
+  await sleep(500);
+  const again = await serve('test/fixtures/overview', 0, {}, true);                    // same project, a brand-new port = a brand-new browser origin
+  servers.push(again.server);
+  await b.goto(`http://127.0.0.1:${again.port}/`, `document.querySelector('.tnode')`);
+  await b.waitFor(`${pill}.includes('1 / 7')`);
+});
+
+test('Saved state: two projects with the same folder name do not share progress', { skip }, async () => {
+  rmSync('test/.tmp-state-ui', { recursive: true, force: true });
+  for (const side of ['a', 'b']) { mkdirSync(`test/.tmp-state-ui/${side}`, { recursive: true }); cpSync('test/fixtures/overview', `test/.tmp-state-ui/${side}/proj`, { recursive: true }); }
+  const A = await serve('test/.tmp-state-ui/a/proj', 0, {}, true), B = await serve('test/.tmp-state-ui/b/proj', 0, {}, true);
+  servers.push(A.server, B.server);
+  await fresh(`http://127.0.0.1:${A.port}/?file=file:js/app.js`, `document.querySelector('.card')`);
+  await b.waitFor(`${pill}.includes('1 / 7')`);
+  await sleep(500);
+  await b.goto(`http://127.0.0.1:${B.port}/`, `document.querySelector('.tnode')`);        // also called "proj", but a different folder
+  await b.eval(`new Promise(r => setTimeout(r, 400))`);
+  assert.ok((await b.eval<string>(pill)).includes('0 / 7'), 'the other "proj" starts from zero');
+});
+
+test('Saved state: colour mode follows you to other projects; filters belong to the project', { skip }, async () => {
+  await fresh(`${api}/`, `document.querySelector('.prog')`);
+  await b.click('.colour-btn');                                                          // -> a colour for every file
+  await b.click('.filters > button'); await b.click('.chip', 'Python');                  // hide Python files in THIS project's tree
+  await sleep(500);
+  await b.goto(`${ov}/`, `document.querySelector('.prog')`);                           // a different project
+  assert.equal(await b.eval(`document.querySelector('.colour-btn').dataset.mode`), 'file', 'the colour mode came along');
+  assert.equal(await b.eval(`document.querySelector('.filters > button').textContent.includes('(')`), false, 'but the Python filter did not');
+  await b.goto(`${api}/`, `document.querySelector('.prog')`);                          // back in the first one: its filter is still there
+  assert.match(await b.eval<string>(`document.querySelector('.filters > button').textContent`), /\(1\)/);
+});
+
+test('Saved state: what older versions kept in the browser is imported once, not lost', { skip }, async () => {
+  await b.goto(new URL('/__blank', ov).href, 'document.body');
+  rmSync(HOME, { recursive: true, force: true });
+  await b.eval(`localStorage.clear(); localStorage.setItem('explored:overview', JSON.stringify(['file:js/app.js', 'file:js/util.js'])); localStorage.setItem('colorMode', 'file'); localStorage.setItem('start:overview', '1')`);
+  await b.goto(`${ov}/`, `document.querySelector('.prog')`);
+  await b.waitFor(`${pill}.includes('2 / 7')`);
+  assert.equal(await b.eval(`document.querySelector('.colour-btn').dataset.mode`), 'file');
+  assert.equal(await b.eval(`!!document.querySelector('.start')`), false, 'the Start card stays dismissed');
+  await sleep(500);
+  const saved = (await (await fetch(`${ov}/state`)).json()) as any;                      // now it lives on the server
+  assert.deepEqual(saved.project.explored.sort(), ['file:js/app.js', 'file:js/util.js']);
+  assert.equal(saved.global.colorMode, 'file');
+});
+
+test('Tidy up, Clear all and colours are emoji buttons whose tooltips say what they do', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.canvas-bar .tidy')`);
+  const info = (sel: string) => b.eval<{ text: string; title: string; label: string }>(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return { text: e.textContent.trim(), title: e.title, label: e.getAttribute('aria-label') }; })()`);
+  const tidy = await info('.tidy'), clear = await info('.clear-all');
+  assert.equal(tidy.text, '✨'); assert.match(tidy.title, /^Tidy up: .*arrows/); assert.equal(tidy.label, 'Tidy up');
+  assert.equal(clear.text, '🧹'); assert.match(clear.title, /^Clear all: /); assert.equal(clear.label, 'Clear all');
+  // colours: the tooltip describes the current mode and what a click does, and follows the state
+  assert.equal((await info('.colour-btn')).text, '🎨');
+  assert.match((await info('.colour-btn')).title, /one colour for each kind of file[\s\S]*Click for a different colour for every file/);
+  await b.click('.colour-btn');
+  await b.waitFor(`document.querySelector('.colour-btn').title.startsWith('Colours: a different colour for every file')`);
+  // no words left in the header buttons that used to have them
+  assert.equal(await b.eval(`/by type|per file|Tidy up|Clear all/.test([...document.querySelectorAll('nav button, .canvas-bar .tool')].map(x => x.textContent).join(' '))`), false);
 });

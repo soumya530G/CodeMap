@@ -6,11 +6,14 @@
   "description": "Deterministic code explorer: folder tree, file-to-file relations and an API map, in your browser. No LLM, no network.",
   "scripts": {
     "analyze": "tsx src/cli.ts analyze",
-    "build:viewer": "vite build viewer",
-    "dev:viewer": "vite viewer",
-    "test": "tsx --test test/*.test.ts",
     "serve": "tsx src/cli.ts serve",
-    "dev": "tsx src/dev.ts"
+    "dev": "tsx src/dev.ts",
+    "dev:viewer": "vite viewer",
+    "build": "npm run build:viewer && npm run build:cli",
+    "build:viewer": "vite build viewer",
+    "build:cli": "esbuild src/cli.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/cli.js",
+    "prepare": "npm run build",
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/nunito": "^5.3.0",
@@ -28,10 +31,14 @@
     "@vitejs/plugin-react": "^6.3.0",
     "@xyflow/react": "^13.0.2",
     "d3-hierarchy": "^3.1.3",
+    "esbuild": "^0.28.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
+  },
+  "bin": {
+    "codemap": "dist/cli.js"
   }
 }

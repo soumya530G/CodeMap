@@ -37,3 +37,25 @@ export function collectUsage(
     for (const { imp, name } of targets) (imp.usage ??= {})[name] = sorted;
   }
 }
+
+/**
+ * Same-file references: where each top-level name DEFINED in this file is used in this file (a function calling another function
+ * next to it). Cross-file use goes through imports; without this, "who calls X" would miss every caller in X's own file.
+ * Name match, like collectUsage: `isDecl` skips the definition itself, `isNonRef` skips obj.attr and keyword-argument names.
+ */
+export function collectSelfRefs(
+  root: SyntaxNode, own: Set<string>, importRanges: [number, number][], idTypes: string[],
+  isNonRef: (id: SyntaxNode) => boolean, isDecl: (id: SyntaxNode) => boolean,
+): Record<string, number[]> | undefined {
+  if (!own.size) return;
+  const lines = new Map<string, Set<number>>();
+  for (const id of root.descendantsOfType(idTypes)) {
+    const text = id.text;
+    if (!own.has(text)) continue;
+    if (importRanges.some(([a, b]) => id.startIndex >= a && id.startIndex < b)) continue;
+    if (isNonRef(id) || isDecl(id)) continue;
+    (lines.get(text) ?? lines.set(text, new Set()).get(text)!).add(id.startPosition.row + 1);
+  }
+  if (!lines.size) return;
+  return Object.fromEntries([...lines].map(([k, v]) => [k, [...v].sort((a, b) => a - b).slice(0, 200)]));
+}

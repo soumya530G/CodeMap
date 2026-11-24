@@ -1,4 +1,5 @@
 import { createContext } from 'react';
+import { getProject, setProject } from './state';
 
 export interface Filters {
   // tree
@@ -28,9 +29,9 @@ export const DEFAULT_FILTERS: Filters = {
 export const FiltersContext = createContext<Filters>(DEFAULT_FILTERS);
 
 export function loadFilters(): Filters {
-  try { return { ...DEFAULT_FILTERS, ...JSON.parse(localStorage.getItem('filters') ?? '{}') }; } catch { return DEFAULT_FILTERS; }
+  return { ...DEFAULT_FILTERS, ...(getProject('filters') as Partial<Filters> | undefined) };
 }
-export function saveFilters(f: Filters) { try { localStorage.setItem('filters', JSON.stringify(f)); } catch { /* storage unavailable */ } }
+export function saveFilters(f: Filters) { setProject({ filters: f as unknown as Record<string, unknown> }); }
 export const activeCount = (f: Filters, tab: 'tree' | 'relations' | 'api') =>
   tab === 'tree' ? f.hideLangs.length + (f.treeText ? 1 : 0)
   : tab === 'relations' ? (f.showStd ? 1 : 0) + (f.showExternal ? 0 : 1) + (f.showSamePkg ? 0 : 1)

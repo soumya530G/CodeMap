@@ -11,7 +11,7 @@ export interface RawDebug {
 }
 export interface GEdge {
   from: string; to: string; kind: 'contains' | 'imports' | 'uses' | 'calls' | 'handles';
-  confidence: 'exact' | 'heuristic'; samePkg?: boolean; names?: string[]; lines?: number[];
+  confidence: 'exact' | 'heuristic'; samePkg?: boolean; sameFile?: boolean; names?: string[]; lines?: number[];
 }
 export interface GraphStats { files: number; parsed: number; skippedByGitignore: number; skippedByPatterns: number; skippedTooBigOrMinified: number }
 export interface Graph { version: 1; root: string; stats?: GraphStats; nodes: GNode[]; edges: GEdge[] }
@@ -73,7 +73,7 @@ export function index(g: Graph): Index {
     if (e.kind === 'imports') { push(imports, e.from, e); push(importedBy, e.to, e); }
     else if (e.kind === 'calls') calls.push(e);
     else if (e.kind === 'handles') handles.push(e);
-    else push(uses, e.from, e);
+    else if (!e.sameFile) push(uses, e.from, e);
   }
   return { g, byId, children, imports, uses, importedBy, calls, handles };
 }

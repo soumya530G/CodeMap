@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ColorModeContext } from './colormode';
+import { getGlobal, setGlobal } from './state';
 import {
   ReactFlow, Background, Controls, useNodesState, useEdgesState, useReactFlow, ReactFlowProvider,
   type Node, type Edge,
@@ -30,8 +31,8 @@ function Inner({ idx, focus, onStart, onExplore }: { idx: Index; focus?: Focus; 
   // which box/arrow is highlighted: `active` after you click a row (stays), `peek` while you hover one (brief)
   const [active, setActive] = useState<{ box: string; edge?: string }>();
   const [peek, setPeek] = useState<{ box: string; edge?: string }>();
-  const [barOpen, setBarOpen] = useState(() => { try { return localStorage.getItem('bar') !== '0'; } catch { return true; } });
-  const toggleBar = () => setBarOpen(o => { try { localStorage.setItem('bar', o ? '0' : '1'); } catch { /* storage unavailable */ } return !o; });
+  const [barOpen, setBarOpen] = useState(() => getGlobal('bar') !== false);
+  const toggleBar = () => setBarOpen(o => { setGlobal({ bar: !o }); return !o; });
   // colour mode changed: recolour the arrows in place (boxes recolour themselves); never rebuild the canvas
   useEffect(() => {
     setEdges(es => es.map(e => (e.id.includes(':head->') ? e : { ...e, style: { ...e.style, stroke: colorOf(idx.byId.get(e.target)!) } })));
@@ -308,8 +309,8 @@ function Inner({ idx, focus, onStart, onExplore }: { idx: Index; focus?: Focus; 
         <button className="tool tiny fold" onClick={toggleBar} title={barOpen ? 'Hide the toolbar and trail' : 'Show the toolbar and trail'} aria-expanded={barOpen}>{barOpen ? '⌃' : '⌄'}</button>
         {barOpen && <>
       <div className="canvas-tools">
-        <button className="tool tidy" onClick={tidy} title="Line the boxes up neatly, left to right along their arrows">✨ Tidy up</button>
-        <button className="tool clear-all" onClick={clearAll} title="Close every box and start fresh">🧹 Clear all</button>
+        <button className="tool tidy" onClick={tidy} aria-label="Tidy up" title="Tidy up: line the boxes up neatly, left to right along their arrows">✨</button>
+        <button className="tool clear-all" onClick={clearAll} aria-label="Clear all" title="Clear all: close every box and start fresh">🧹</button>
       </div>
       <div className="trail" aria-label="Your path">
         <button className="tool tiny" disabled={trail.index <= 0} onClick={() => goTo(trail.index - 1)} title="Back (Alt+←)">‹</button>

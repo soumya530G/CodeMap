@@ -13,12 +13,46 @@ You need **Node.js** and npm. It was developed and tested on Node 26; I haven't 
 
 ```bash
 git clone <this repo> codemap && cd codemap
-npm install
-npm run build:viewer                       # builds the web page once (and again after changing viewer/)
-npm run serve -- /path/to/your/project     # then open http://localhost:4173
+npm install        # also builds the web page and the command
+npm link           # once: makes the `codemap` command available everywhere
 ```
 
-Use `-p <port>` for another port. The page re-reads the project when you press **↻**, and only re-parses the files that changed.
+Then, in any project folder (for example the terminal inside VS Code, which opens in your workspace):
+
+```bash
+codemap            # reads the current folder and opens it in your browser
+```
+
+You do the clone, install and link **once**, not per project: nothing is installed into, or written to, your projects. Next time, just run `codemap` in whichever project you want to look at.
+Looking at several projects at once? Run `codemap` in each folder (separate terminals); each gets its own port and browser tab.
+
+That's it: it picks a free port (4173 if available), opens the page, and keeps running until you press `Ctrl+C`. The page re-reads the project when you press **↻**, and only re-parses the files that changed.
+
+Prefer not to link it? `npm run serve -- /path/to/your/project` does the same from inside the codemap folder (run `npm run build` first if you changed anything).
+
+<details>
+<summary>`codemap: command not found`?</summary>
+
+1. **Did the build run?** After `npm install` there must be a `dist/cli.js` file in the codemap folder. If not, run `npm run build` (newer npm versions print a warning about blocked install scripts; the one about `esbuild` is harmless).
+2. **Is the command linked?** `ls "$(npm prefix -g)/bin"` should list `codemap`. If it doesn't, run `npm link` again *after* the build.
+3. **Is that folder on your `PATH`?** `echo "$(npm prefix -g)/bin"` must appear in `echo $PATH`. With a version manager (mise, nvm, asdf) you may need a new terminal, or `mise reshim` / `hash -r`.
+4. **Is it the current version?** The command needs `"bin"` in `package.json` and a `src/launch.ts` file; an older clone doesn't have them. `git pull`.
+
+Without linking, `npm run serve -- /path/to/your/project` always works from inside the codemap folder.
+</details>
+
+<details>
+<summary>Open it from VS Code with one click (optional)</summary>
+
+Add this to your project's `.vscode/tasks.json`, then run it from **Terminal → Run Task** or the Command Palette (**Tasks: Run Task → codemap**):
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [{ "label": "codemap", "type": "shell", "command": "codemap", "problemMatcher": [], "isBackground": true }]
+}
+```
+</details>
 
 ## What you get
 
@@ -81,10 +115,31 @@ Anything else still appears in the tree, just without relations.
 ## Command line
 
 ```bash
-npm run serve -- <dir> [-p 4173]            # the visualizer
-npm run dev   -- <dir>                      # same, plus hot-reload for working on the viewer (http://localhost:5173)
-npm run analyze -- <dir> -o graph.json      # just write the graph, no UI
+codemap [dir]                              # the visualizer; dir defaults to the current folder
+codemap analyze [dir] -o graph.json        # just write the graph, no UI
+codemap --help
 ```
+
+### Ask questions from the terminal
+
+The same exact answers as in the viewer, for the terminal, scripts, CI and AI agents (add `--json` for machine-readable output):
+
+```bash
+codemap who-uses Summarize          # who references it: functions (or files), with lines
+codemap blast Summarize             # if you change it: callers of callers, files affected, endpoints and the files that call them
+codemap path main.go Render         # how A reaches B: the shortest chain of calls / imports (or "no path", and whether B reaches A)
+```
+
+A thing is a symbol name, a file path or name, `path#name` (e.g. `a.py#helper`), or an endpoint such as `"GET /users"`. If a name matches several things you get the list
+and exit code 2 instead of a guess. `--dir <folder>` analyses another project, `--depth <n>` limits how far `blast` follows callers.
+Every use is attributed to the function around it, and answers marked **[best guess]** involve at least one inferred link.
+
+| Flag | Meaning |
+|---|---|
+| `-p`, `--port <n>` | Port to listen on. Default 4173; if that is busy the next free one is used. An explicit port is respected exactly (and is an error if taken). |
+| `--no-open` | Don't open the browser (also: set `CODEMAP_NO_OPEN=1`) |
+
+Working on codemap itself: `npm run dev -- <dir>` runs the server plus a hot-reloading viewer at http://localhost:5173; `npm run build` rebuilds the page and the command.
 
 Tuning (flags, or a `codemap.config.json` in the project folder):
 
@@ -105,7 +160,7 @@ because only changed files are parsed again.
 - It runs only on your machine and makes no network requests. There is no telemetry; fonts and the syntax highlighter are bundled.
 - The server listens on `127.0.0.1` only, and refuses any request whose `Host` header is not `localhost`, `127.0.0.1` or `[::1]`, so a web page you visit cannot reach it by rebinding a name to your machine.
 - The code drawer reads files through `/source`, which serves only **code files the analyzer found inside the project folder**. It refuses `..`, absolute paths, `.env`-style files and anything else, and never returns more than 400 lines at once.
-- Your browser remembers a few preferences locally (filters, colour mode, density, whether the toolbar is folded, which files you have explored, and whether you closed the Start card). Nothing else is stored.
+- codemap remembers a few things for you: which files you have explored, your filters, whether you closed the Start card, and your colour/size/toolbar choices. They are saved in your user config folder (`~/.config/codemap/` on Linux, per project and keyed by the project's full path, so they survive a port change and two folders with the same name never mix). Nothing is ever written inside your project. Set `CODEMAP_HOME` to move the folder; delete it to forget everything.
 
 ## Limitations
 
@@ -113,6 +168,7 @@ codemap reads code; it does not run it. That means:
 
 - **No type inference across functions.** `w.run()` is linked only when the type of `w` is visible in the same file (`new Widget()`, a typed parameter, `var c pkg.Client`). Calls through interfaces are not followed.
 - **Usage counts are name matches,** not scope analysis: a local variable with the same name as an import is counted too.
+- **Function-level callers see same-file calls and cross-file uses, not method-to-method calls.** `a()` calling `b()` in the same file is found; `self.b()`, `this.b()` and a Go receiver calling its own method are not yet, and calls through interfaces (for example `net/http` calling your `ServeHTTP`) are invisible. "Nothing uses this" therefore means "no direct reference", not "safe to delete".
 - **Go references within a package** (no import involved) are found with a text scan of each file, comment- and string-aware, and are marked as a best guess when the file also declares that name locally.
   An interface method spec or a multi-name field list (`A, B int`) can occasionally look like a reference.
 - **Default exports** are not resolved to a symbol, and `import(variable)` or other computed paths are skipped.
@@ -136,7 +192,7 @@ project folder ──► analyzer ──► graph.json ──► viewer (React)
 ## Development
 
 ```bash
-npm test          # about 100 automated tests
+npm test          # over 100 automated tests
 npm run dev -- <dir>
 ```
 
@@ -145,6 +201,7 @@ and the whole UI end to end. The UI tests drive a real headless Chrome/Chromium 
 
 ```
 src/analyzer/    parsing, per-language extractors, import resolution, graph assembly
+src/cli.ts       the `codemap` command; src/launch.ts opens the browser and finds a free port
 src/serve.ts     local server (graph, source slices, static viewer)
 viewer/src/      the web app
 test/            unit, server and browser tests, plus fixtures/

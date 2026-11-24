@@ -7,6 +7,7 @@ import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { analyze, type CachedFile, type Options } from './analyzer/analyze.js';
 import { langOf } from './analyzer/walk.js';
+import { mergeState, readState, sanitize } from './state.js';
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json',
@@ -30,6 +31,7 @@ export function serve(projectArg: string, port: number, baseOpts: Options = {}, 
   };
   // DNS-rebinding guard: a web page you visit can make your browser talk to localhost under ANOTHER hostname. We only ever answer to
   // localhost / 127.0.0.1 / [::1], so such a page gets a 403 instead of a way to read your files through /source.
+  const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
   const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
   const server = createServer(async (req, res) => {
     try {
@@ -41,6 +43,24 @@ export function serve(projectArg: string, port: number, baseOpts: Options = {}, 
         if (/\bgzip\b/.test(String(req.headers['accept-encoding']))) { res.setHeader('content-encoding', 'gzip'); res.end(gzipSync(body)); }
         else res.end(body);
         return;
+      }
+      if (url.pathname === '/state') {
+        // GET /state -> { global, project, meta }      PUT /state { global?, project? } -> merges what changed
+        if (req.method === 'GET') return json(res, 200, readState(project));
+        if (req.method !== 'PUT') return json(res, 405, { error: 'use GET or PUT' });
+        // a web page on another site can fire a PUT at localhost: only same-origin JSON requests are accepted
+        const origin = req.headers.origin;
+        if ((origin && !LOCAL_ORIGIN.test(origin)) || (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(String(req.headers['sec-fetch-site']))))
+          return json(res, 403, { error: 'cross-site request refused' });
+        if (!/^application\/json\b/i.test(String(req.headers['content-type'] ?? ''))) return json(res, 415, { error: 'send application/json' });
+        const chunks: Buffer[] = []; let size = 0;
+        for await (const c of req) { size += (c as Buffer).length; if (size > 2_000_000) return json(res, 413, { error: 'too big' }); chunks.push(c as Buffer); }
+        let parsed: unknown;
+        try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return json(res, 400, { error: 'not valid JSON' }); }
+        const clean = sanitize(parsed);
+        if (typeof clean === 'string') return json(res, 400, { error: clean });
+        mergeState(project, clean);
+        return json(res, 200, { ok: true });
       }
       if (url.pathname === '/source') {
         // GET /source?path=<project-relative file>&from=<line>&to=<line>  ->  { path, abs, total, from, to, lines }
@@ -73,7 +93,10 @@ export function serve(projectArg: string, port: number, baseOpts: Options = {}, 
     }
   });
   return new Promise((ok, fail) => {
-    server.once('error', e => fail((e as NodeJS.ErrnoException).code === 'EADDRINUSE' ? new Error(`port ${port} is already in use (try -p <another port>)`) : e));
+    server.once('error', e => {
+      if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE') return fail(e);
+      fail(Object.assign(new Error(`port ${port} is already in use (try -p <another port>)`), { code: 'EADDRINUSE' }));
+    });
     server.listen(port, '127.0.0.1', () => {
       const actual = (server.address() as { port: number }).port;
       if (!quiet) console.log(`codemap → http://localhost:${actual}  (analyzing ${project})`);

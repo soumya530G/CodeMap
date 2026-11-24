@@ -1,6 +1,6 @@
 import type { SyntaxNode } from '../parser.js';
 import type { FileFacts, RawDef } from '../types.js';
-import { collectUsage } from './usage.js';
+import { collectSelfRefs, collectUsage } from './usage.js';
 import { InstanceCollector, collectMembers } from './members.js';
 
 const str = (n: SyntaxNode | null) => n?.text.replace(/^['"`]|['"`]$/g, '') ?? '';
@@ -128,5 +128,9 @@ export function extractJs(root: SyntaxNode, withMembers = true): FileFacts {
   f.instances = inst.result();
   const idents = new Set([...f.imports.flatMap(i => i.locals ?? []), ...f.instances.map(i => i.v)]);
   f.members = collectMembers(root, idents, 'member_expression', 'object', 'property');
+  const DECL_PARENTS = new Set(['function_declaration', 'generator_function_declaration', 'class_declaration', 'abstract_class_declaration', 'interface_declaration', 'type_alias_declaration', 'enum_declaration', 'variable_declarator']);
+  f.selfRefs = collectSelfRefs(root, new Set(f.defs.map(d => d.name).filter(n => !n.includes('.'))), importRanges,
+    ['identifier', 'type_identifier', 'shorthand_property_identifier'], () => false,
+    id => !!id.parent && DECL_PARENTS.has(id.parent.type) && id.parent.childForFieldName('name')?.id === id.id);   // `function foo` / `const foo =`: the definition itself
   return f;
 }

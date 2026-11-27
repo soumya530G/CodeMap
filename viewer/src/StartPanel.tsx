@@ -18,7 +18,7 @@ export function StartPanel({ o, onOpenFile, onApi, onClose, explored, total, onR
   const mostly = o.languages.slice(0, 3).map(l => l.name);
   return (
     <aside className="start" aria-label="Start here">
-      <button className="start-x" onClick={onClose} title="Close (you can bring this back with 🏠 Start)">✕</button>
+      <button className="start-x" onClick={onClose} title="Close (you can bring this back with the 🏠 Home button)">✕</button>
       <h2>👋 Welcome to <span className="pn">{o.name}</span></h2>
       {o.codeFiles === 0
         ? <p className="lead">I couldn't find any code I know how to read in here. I look for Python, Go, JavaScript/TypeScript, HTML and CSS.</p>

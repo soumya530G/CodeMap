@@ -1,10 +1,11 @@
-import { useContext, useEffect, useMemo, useState } from 'react';
+import { Fragment, useContext, useEffect, useMemo, useState } from 'react';
 import { Handle, Position, useEdges, useUpdateNodeInternals, type NodeProps, type Node } from '@xyflow/react';
 import { colorOf, type GEdge, type GNode, type Index } from './data';
 import { FiltersContext } from './filters';
 import { ColorModeContext } from './colormode';
 import { DebugPanel } from './DebugPanel';
 import type { CodeInfo } from './CodeDrawer';
+import { buildRows, type Row } from './rows';
 
 export interface CardData extends Record<string, unknown> {
   idx: Index;
@@ -12,21 +13,15 @@ export interface CardData extends Record<string, unknown> {
   onOpen: (id: string, from?: { fileId: string; handle: string; symbol?: string; quiet?: boolean; heuristic?: boolean }, highlightSym?: string) => void;
   onOpenImporter: (importerId: string, targetId: string) => void;   // open a file that imports `targetId`, to its left
   onClose: (id: string) => void;                                     // remove this box from the canvas
+  onExpand: (id: string) => void;                                    // "open all": open every file this box uses (the canvas asks first when it's a lot)
   onCode: (info: CodeInfo) => void;                                  // show source code in the drawer
   onPeek: (p?: { box: string; edge?: string }) => void;              // hovering a row: light up the box (and arrow) it leads to
   highlightSym?: string;   // symbol picked from the search box: expanded and flashed
 }
 
-interface Row {
-  key: string;
-  label: string;           // imported name, or "the whole file"
-  targetId: string;
-  symbol?: string;         // defined-symbol name in target, when resolved
-  lines: number[];
-  heuristic: boolean;
-  samePkg?: boolean;       // Go: defined in another file of the same package (no import)
-}
 interface Group { key: string; target?: GNode; external: boolean; rows: Row[] }
+/** A library this file imports (one row per package, however many import lines it took). */
+interface Pkg { id: string; name: string; std: boolean; names: string[]; lines: number[] }
 
 const FIRST_VIEW = 4;           // rows shown before the rest is folded away (keeps boxes short)
 const PER_GROUP_LIMIT = 4;      // rows shown in an open group before "show N more"
@@ -51,13 +46,13 @@ function rowTip(r: Row, t?: GNode): string | undefined {
 }
 
 export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
-  const { idx, fileId, onOpen, onOpenImporter, onClose, onCode, onPeek, highlightSym } = data;
+  const { idx, fileId, onOpen, onOpenImporter, onClose, onExpand, onCode, onPeek, highlightSym } = data;
   const filters = useContext(FiltersContext);
   useContext(ColorModeContext);                      // re-render when the colour mode changes (colours are read via colorOf)
   const file = idx.byId.get(fileId)!;
   const [showDefs, setShowDefs] = useState(!!highlightSym);
-  const [stdToggle, setStdToggle] = useState<boolean>();                // built-in libraries group: your choice, else the filter's default
-  const stdOpen = stdToggle ?? filters.showStd;
+  const [pkgOpen, setPkgOpen] = useState(false);                        // the 📦 Packages list: folded until you ask
+  const [pkgNames, setPkgNames] = useState<Record<string, boolean>>({}); // package id -> showing the full list of imported names?
   const [showDbg, setShowDbg] = useState(false);
   const [showUsers, setShowUsers] = useState(false);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});   // group key -> open?  (overrides the default)
@@ -67,28 +62,12 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
   const importers = (idx.importedBy.get(fileId) ?? []).filter(e => idx.byId.get(e.from)?.kind === 'file' && (filters.showSamePkg || !e.samePkg));
   const update = useUpdateNodeInternals();
   // symbols in THIS file that another open box points at: always shown, so the edge lands on the real row
-  const linked = useEdges().filter(e => e.target === id && e.targetHandle && e.targetHandle !== 't:file').map(e => e.targetHandle!.slice(2));
+  const allEdges = useEdges();
+  const linked = allEdges.filter(e => e.target === id && e.targetHandle && e.targetHandle !== 't:file').map(e => e.targetHandle!.slice(2));
   const linkedKey = [...new Set(linked)].sort().join(',');
 
   const { rows, defs } = useMemo(() => {
-    const rows: Row[] = [];
-    // 1) one row per imported symbol we could pin to its definition
-    const covered = new Set<string>();
-    for (const u of idx.uses.get(fileId) ?? []) {
-      const s = idx.byId.get(u.to);
-      if (!s) continue;
-      covered.add(s.name);
-      rows.push({ key: u.to, label: s.name, targetId: `file:${s.path}`, symbol: s.name, lines: u.lines ?? [], heuristic: u.confidence === 'heuristic', samePkg: u.samePkg });
-    }
-    // 2) imports (or parts of imports) we couldn't resolve to a definition: whole-module, default, external, etc.
-    for (const e of idx.imports.get(fileId) ?? []) {
-      if (!idx.byId.has(e.to)) continue;
-      const rest = (e.names ?? []).filter(n => !covered.has(n));
-      if ((e.names ?? []).length > 0 && rest.length === 0) continue;
-      if ((e.names ?? []).length === 0 && rows.some(r => r.targetId === e.to)) continue; // e.g. <link> already shown via its .class rows
-      rows.push({ key: `${e.to}#mod`, label: rest.length ? rest.join(', ') : 'the whole file', targetId: e.to, lines: e.lines ?? [], heuristic: e.confidence === 'heuristic' });
-    }
-    rows.sort((a, b) => (a.lines[0] ?? 0) - (b.lines[0] ?? 0));
+    const rows = buildRows(idx, fileId);
     // in the order they're written in the file (the graph itself is stored alphabetically)
     const defs = (idx.children.get(fileId) ?? []).map(c => idx.byId.get(c)!).filter(n => n.kind === 'symbol')
       .sort((a, b) => (a.line ?? 0) - (b.line ?? 0) || a.name.localeCompare(b.name));
@@ -96,14 +75,23 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
   }, [idx, fileId]);
 
   const color = colorOf(file);
-  const isStd = (r: Row) => idx.byId.get(r.targetId)?.symKind === 'stdlib';
-  const visibleRows = rows.filter(r => {
-    if (r.samePkg && !filters.showSamePkg) return false;
-    const t = idx.byId.get(r.targetId);
-    if (t?.kind === 'external') return t.symKind === 'stdlib' ? false : filters.showExternal;   // built-ins live in their own group below
-    return true;
-  });
-  const stdRows = rows.filter(isStd);
+  // the main list is only what you can follow: rows that lead to a file of this project (libraries get their own list below)
+  const visibleRows = rows.filter(r => !(r.samePkg && !filters.showSamePkg) && idx.byId.get(r.targetId)?.kind !== 'external');
+  // libraries, one row per package: third-party packages and (if ticked) the language's built-ins
+  const pkgs = useMemo(() => {
+    const m = new Map<string, Pkg>();
+    for (const r of rows) {
+      const t = idx.byId.get(r.targetId);
+      if (t?.kind !== 'external') continue;
+      const std = t.symKind === 'stdlib';
+      if (std ? !filters.showStd : !filters.showExternal) continue;
+      const p = m.get(t.id) ?? m.set(t.id, { id: t.id, name: t.name, std, names: [], lines: [] }).get(t.id)!;
+      if (r.label !== 'the whole file') for (const n of r.label.split(',').map(x => x.trim()).filter(Boolean)) if (!p.names.includes(n)) p.names.push(n);
+      for (const l of r.lines) if (!p.lines.includes(l)) p.lines.push(l);
+    }
+    for (const p of m.values()) p.lines.sort((a, b) => a - b);
+    return [...m.values()].sort((a, b) => (a.lines[0] ?? 0) - (b.lines[0] ?? 0));
+  }, [idx, rows, filters.showStd, filters.showExternal]);
 
   // group rows by where they come from, in order of first appearance in the file
   const groups = useMemo(() => {
@@ -126,13 +114,11 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
 
   // handles of rows that aren't on screen (folded away) still have to exist, so existing edges don't vanish
   const sig = groups.map(g => `${g.key}:${isOpen(g)}:${expanded[g.key] ? 1 : 0}`).join('|');
-  useEffect(() => { update(id); }, [sig, linkedKey, showDefs, showUsers, showDbg, showInside, filters.showUsedBy, filters.groupByFile, flatAll, stdOpen, stdRows.length, filters.showStd, filters.showExternal, filters.showSamePkg, id, update]);
+  useEffect(() => { update(id); }, [sig, linkedKey, showDefs, showUsers, showDbg, showInside, filters.showUsedBy, filters.groupByFile, flatAll, pkgOpen, pkgs.length, filters.showStd, filters.showExternal, filters.showSamePkg, id, update]);
 
   // "Uses 43 things from 7 files": a quick sense of how much this file leans on the rest of the project
-  const nFiles = groups.filter(g => !g.external).length, nPkgs = groups.filter(g => g.external).length;
-  const summary = visibleRows.length === 0 ? 'Uses from other files'
-    : `Uses ${plural(visibleRows.length, 'thing')} from ${[nFiles && plural(nFiles, 'file'), nPkgs && plural(nPkgs, 'package')].filter(Boolean).join(' and ')}`;
-  const summaryTip = groups.map(g => `${g.external ? '📦 ' : ''}${g.target?.name ?? '?'} (${g.rows.length})`).join('\n') || undefined;
+  const summary = visibleRows.length === 0 ? 'Uses from other files' : `Uses ${plural(visibleRows.length, 'thing')} from ${plural(groups.length, 'file')}`;
+  const summaryTip = groups.map(g => `${g.target?.name ?? '?'} (${g.rows.length})`).join('\n') || undefined;
   const tagOf = (r: Row) => (r.key.startsWith('sym:') ? KIND_TAG[idx.byId.get(r.key)?.symKind ?? ''] : undefined);
   const Lead = ({ r, children }: { r: Row; children?: React.ReactNode }) => {                // name + kind tag + best-guess chip
     const tag = tagOf(r);
@@ -145,48 +131,56 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
   const CodeBtn = ({ r }: { r: Row }) => idx.byId.get(r.targetId)?.kind === 'file'
     ? <button className="codebtn" title="Show the code" onClick={e => { e.stopPropagation(); showCode(r); }}>{'</>'}</button> : null;
   const openRow = (r: Row, quiet = false) => { const t = idx.byId.get(r.targetId); if (t?.kind === 'file') onOpen(r.targetId, { fileId: id, handle: `s:${r.key}`, symbol: r.symbol, quiet, heuristic: r.heuristic }); };
-  const usesText = (r: Row) => r.lines.length > 1 ? `×${r.lines.length} · line ${r.lines[0]}` : r.lines.length ? `line ${r.lines[0]}` : '';
+  /** Where something is: only when "Line numbers" is ticked (the how-many-times count stays; hovering a row still lists the lines). */
+  const lineAt = (n?: number) => (filters.showLines && n ? `line ${n}` : '');
+  const usesText = (r: Row) => (r.lines.length > 1 ? [`×${r.lines.length}`, lineAt(r.lines[0])] : [lineAt(r.lines[0])]).filter(Boolean).join(' · ');
+  const pkgUses = (p: Pkg) => (p.lines.length > 1 ? [`×${p.lines.length}`, lineAt(p.lines[0])] : [lineAt(p.lines[0])]).filter(Boolean).join(' · ');
   const kindName = (e: GEdge) => idx.byId.get(e.from)!;
+  // "open all" is pointless once every file this box uses is on the canvas with its arrow: then the button says so
+  const openable = visibleRows.filter(r => idx.byId.get(r.targetId)?.kind === 'file' && r.targetId !== fileId);
+  const allOpen = openable.length > 0 && openable.every(r => allEdges.some(e => e.id === `${fileId}:s:${r.key}->${r.targetId}`));
+  const landed = defs.filter(d => linkedKey.split(',').includes(d.name));   // what an arrow from another box points at (shown even when "Defined here" is off)
 
   return (
     <div className="card" style={{ borderColor: color }}>
-      <Handle id="t:file" type="target" position={Position.Left} style={{ background: color, top: 22 }} />
+      <Handle id="t:file" type="target" position={Position.Left} style={{ opacity: 0, top: 22 }} />
       <Handle id="s:head" type="source" position={Position.Right} style={{ opacity: 0, top: 22 }} />
       <div className="card-head" style={{ background: color }}>
         <b title={file.name}>{file.name}</b>
         <span className="meta">
-          {file.loc ?? '?'} lines
-          <button className="open-all" title="How did codemap read this file?" onClick={() => setShowDbg(v => !v)}>{showDbg ? 'hide ⓘ' : 'ⓘ'}</button>
-          <button className="open-all" title="Open every file this one uses things from"
-            onClick={() => visibleRows.filter(r => idx.byId.get(r.targetId)?.kind === 'file').forEach(r => openRow(r, true))}>open all</button>
+          {filters.showLines && `${file.loc ?? '?'} lines`}
+          <button className="open-all codebtn-head" title="Open the whole file" aria-label="Open the whole file" onClick={() => onCode({ fileId })}>{'</>'}</button>
+          {filters.showDebug && <button className="open-all" title="What CodeMap found in this file" onClick={() => setShowDbg(v => !v)}>{showDbg ? 'hide ⓘ' : 'ⓘ'}</button>}
+          <button className="open-all" disabled={openable.length === 0 || allOpen}
+            title={openable.length === 0 ? "Nothing to open: this file doesn't use other files of the project" : allOpen ? 'Everything this file uses is already open' : 'Open every file this one uses things from'}
+            onClick={() => onExpand(id)}>{allOpen ? '✓ all open' : 'open all'}</button>
           <button className="open-all close" title="Close this box" onClick={() => onClose(id)}>✕</button>
         </span>
       </div>
       <div className="card-path" title={file.path}>
         {file.path}
-        {/* the "What's inside" list is optional; edges that point at a symbol still need a place to land, so park hidden handles here */}
+        {/* the "Defined here" list is optional; edges that point at a symbol still need a place to land, so park hidden handles here */}
         {!showInside && defs.filter(d => !linkedKey.split(',').includes(d.name)).map(d => (
           <Handle key={d.id} id={`t:${d.name}`} type="target" position={Position.Left} style={{ background: color, opacity: 0 }} />
         ))}
       </div>
-      {showDbg && <DebugPanel file={file} idx={idx} />}
+      {filters.showDebug && showDbg && <DebugPanel file={file} idx={idx} />}
 
       <div className="sect" title={summaryTip}>{summary}</div>
       {visibleRows.length === 0 && <div className="empty">Nothing here: this file stands on its own. 🎉</div>}
-      {!filters.groupByFile && (() => {
+      {!filters.groupByFile && visibleRows.length > 0 && (() => {          // (nothing to list: no empty rounded strip, the note above says so)
         const shown = flatAll ? visibleRows : visibleRows.slice(0, FIRST_VIEW);
         const shownKeys = new Set(shown.map(r => r.key));
         return (
           <div className="grp flat">
             {shown.map(r => {
-              const t = idx.byId.get(r.targetId), ext = t?.kind === 'external';
+              const t = idx.byId.get(r.targetId);
               return (
-                <div key={r.key} className={`row flatrow ${ext ? 'ext' : 'link'}`} title={rowTip(r, t)} onClick={() => openRow(r)} {...peekProps(r)}>
-                  <span className="dot" style={{ background: t ? colorOf(t) : '#94a3b8' }} />
+                <div key={r.key} className="row flatrow link" title={rowTip(r, t)} onClick={() => openRow(r)} {...peekProps(r)}>
                   <Lead r={r} />
-                  <span className="from">{[ext ? `📦 ${t?.name}` : filters.showSource ? t?.name : '', usesText(r)].filter(Boolean).join(' · ')}</span>
+                  <span className="from">{[filters.showSource ? t?.name : '', usesText(r)].filter(Boolean).join(' · ')}</span>
                   <CodeBtn r={r} />
-                  {!ext && <Handle id={`s:${r.key}`} type="source" position={Position.Right} style={{ background: colorOf(t!) }} />}
+                  <Handle id={`s:${r.key}`} type="source" position={Position.Right} style={{ background: colorOf(t!) }} />
                 </div>
               );
             })}
@@ -230,54 +224,62 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
           </div>
         );
       })}
-      {stdRows.length > 0 && (
-        <div className="grp stdgrp">
-          <div className="grp-head" onClick={() => setStdToggle(!stdOpen)} title={stdOpen ? 'Click to fold' : 'Click to show'}>
-            <span className="nm">📚 Built-in libraries</span>
-            <span className="n">{stdRows.length}</span><span className="chev">{stdOpen ? '▾' : '▸'}</span>
+      {pkgs.length > 0 && (
+        <div className="grp pkgs">
+          <div className="grp-head" onClick={() => setPkgOpen(v => !v)} title="Libraries this file imports from outside your project (nothing to open: they are not part of it)">
+            <span className="nm">📦 Packages</span>
+            <span className="n">{pkgs.length}</span><span className="chev">{pkgOpen ? '▾' : '▸'}</span>
           </div>
-          {stdOpen && <div className="grp-rows">{stdRows.map(r => (
-            <div key={r.key} className="row ext" title={rowTip(r, idx.byId.get(r.targetId))}>
-              <span className="lead"><span className="name">{idx.byId.get(r.targetId)?.name}</span></span><span className="from">{usesText(r)}</span>
-            </div>
+          {pkgOpen && <div className="grp-rows">{pkgs.map(p => (
+            <Fragment key={p.id}>
+              <div className="row ext pkgrow" onClick={() => setPkgNames(s => ({ ...s, [p.id]: !s[p.id] }))}
+                title={`${p.std ? 'Built-in library' : 'Package'} ${p.name}${p.names.length ? `\nImports: ${p.names.join(', ')}` : ''}\nClick to ${pkgNames[p.id] ? 'hide' : 'show'} the names`}>
+                <span className="lead"><span className="name">{p.name}</span>{p.std && <span className="tag k-lib">built-in</span>}
+                  {p.names.length > 0 && <span className="npk">{plural(p.names.length, 'name')}</span>}</span>
+                <span className="from">{pkgUses(p)}</span>
+                <button className="codebtn" title="Show where this file uses it"
+                  onClick={e => { e.stopPropagation(); onCode({ fileId, callerId: fileId, callLines: p.lines, package: p.name }); }}>{'</>'}</button>
+              </div>
+              {pkgNames[p.id] && <div className="pkgnames">{p.names.length ? p.names.map(n => <span key={n} className="pn">{n}</span>) : <span className="pn whole">the whole package</span>}</div>}
+            </Fragment>
           ))}</div>}
         </div>
       )}
 
-      {!showDefs && defs.filter(d => linkedKey.split(',').includes(d.name)).map(d => (
+      {!showDefs && landed.length > 0 && <div className="grp panel">{landed.map(d => (
         <div key={d.id} className="row def hit" title="This is where an arrow from another box lands">
-          <span className="lead"><span className="name">{d.name}</span>{KIND_TAG[d.symKind ?? ''] && <span className={`tag k-${KIND_TAG[d.symKind ?? '']}`}>{KIND_TAG[d.symKind ?? '']}</span>}</span><span className="from">{d.line ? `line ${d.line}` : ''}</span>
+          <span className="lead"><span className="name">{d.name}</span>{KIND_TAG[d.symKind ?? ''] && <span className={`tag k-${KIND_TAG[d.symKind ?? '']}`}>{KIND_TAG[d.symKind ?? '']}</span>}</span><span className="from">{lineAt(d.line)}</span>
           <button className="codebtn" title="Show the code" onClick={() => onCode({ fileId, symbolId: d.id })}>{'</>'}</button>
           <Handle id={`t:${d.name}`} type="target" position={Position.Left} style={{ background: color }} />
         </div>
-      ))}
+      ))}</div>}
       {filters.showUsedBy && importers.length > 0 && <>
         <div className="toggle" onClick={() => setShowUsers(v => !v)}>
           {showUsers ? '▾' : '▸'} Used by {plural(importers.length, 'file')}
         </div>
-        {showUsers && importers.map(e => (
+        {showUsers && <div className="grp panel">{importers.map(e => (
           <div key={e.from} className="row link user" onClick={() => onOpenImporter(e.from, fileId)}
             title="Opens that file on the left, with an arrow pointing here">
             <span className="name">{kindName(e).name}</span>
             <span className="from">{(e.names ?? []).slice(0, 3).join(', ')}{(e.names?.length ?? 0) > 3 ? '…' : ''}</span>
           </div>
-        ))}
+        ))}</div>}
       </>}
       {showInside && <>
       <div className="toggle" onClick={() => setShowDefs(v => !v)}>
-          {showDefs ? '▾' : '▸'} What's inside ({defs.length})
+          {showDefs ? '▾' : '▸'} Defined here ({defs.length})
           {!showDefs && defs.filter(d => !linkedKey.split(',').includes(d.name)).map(d => (
             <Handle key={d.id} id={`t:${d.name}`} type="target" position={Position.Left} style={{ background: color, opacity: 0 }} />
           ))}
         </div>
-        {showDefs && defs.map(d => (
+        {showDefs && <div className="grp panel">{defs.map(d => (
           <div key={d.id} ref={el => { if (el && d.name === highlightSym) el.scrollIntoView({ block: 'nearest' }); }}
             className={`row def ${d.name === highlightSym ? 'flash' : ''}`}>
-            <span className="lead"><span className="name">{d.name}</span>{KIND_TAG[d.symKind ?? ''] && <span className={`tag k-${KIND_TAG[d.symKind ?? '']}`}>{KIND_TAG[d.symKind ?? '']}</span>}</span><span className="from">{d.line ? `line ${d.line}` : ''}</span>
+            <span className="lead"><span className="name">{d.name}</span>{KIND_TAG[d.symKind ?? ''] && <span className={`tag k-${KIND_TAG[d.symKind ?? '']}`}>{KIND_TAG[d.symKind ?? '']}</span>}</span><span className="from">{lineAt(d.line)}</span>
             <button className="codebtn" title="Show the code" onClick={() => onCode({ fileId, symbolId: d.id })}>{'</>'}</button>
             <Handle id={`t:${d.name}`} type="target" position={Position.Left} style={{ background: color }} />
           </div>
-        ))}
+        ))}</div>}
       </>}
     </div>
   );

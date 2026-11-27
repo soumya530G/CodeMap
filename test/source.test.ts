@@ -63,3 +63,11 @@ test('the server only answers to localhost names (DNS-rebinding guard)', async (
   const graph = await new Promise<number>(ok => { request({ host: '127.0.0.1', port, path: '/graph.json', headers: { Host: 'evil.example.com' } }, r => { r.resume(); ok(r.statusCode ?? 0); }).end(); });
   assert.equal(graph, 403);
 });
+
+test('the page is never served from the browser cache (so a rebuilt viewer shows up on a plain reload); hashed asset files may be cached', async () => {
+  const page = await fetch(`${base}/`);
+  assert.equal(page.headers.get('cache-control'), 'no-cache');
+  const html = await page.text();
+  const asset = /\/?assets\/[^"']+\.js/.exec(html)?.[0];
+  if (asset) assert.match((await fetch(`${base}/${asset.replace(/^\//, '')}`)).headers.get('cache-control') ?? '', /immutable/);
+});

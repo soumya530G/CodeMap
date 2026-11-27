@@ -26,6 +26,22 @@ export function serve(projectArg: string, port: number, baseOpts: Options = {}, 
   let known = new Set<string>();
   const MAX_WINDOW = 400, MAX_BYTES = (opts.maxFileKB ?? 1000) * 1024;
   const remember = (g: Awaited<ReturnType<typeof analyze>>) => { known = new Set(g.nodes.filter(n => n.kind === 'file' && n.lang).map(n => n.path!)); return g; };
+  // One analysis at a time. Loading the page reads the project again (so a reload shows your latest edits), but everyone who asks
+  // while a reading is running shares it, a reading made in the last few seconds is reused, the project is read in the background
+  // as soon as the server starts, and /source never starts a second reading.
+  type Packed = { json: string; gz?: Buffer; at: number };
+  let packed: Packed | undefined;
+  let job: Promise<Packed> | undefined;
+  /** A reading younger than this counts as fresh (the one made at startup is still good when the browser opens a moment later). */
+  const freshMs = () => { const v = Number(process.env.CODEMAP_FRESH_MS); return Number.isFinite(v) && process.env.CODEMAP_FRESH_MS !== undefined ? v : 5000; };
+  const getGraph = (refresh: boolean): Promise<Packed> => {
+    if (job) return job;
+    if (packed && !refresh) return Promise.resolve(packed);
+    job = analyze(project, opts)
+      .then(g => { remember(g); packed = { json: JSON.stringify(g), at: Date.now() }; return packed; })
+      .finally(() => { job = undefined; });
+    return job;
+  };
   const json = (res: import('node:http').ServerResponse, status: number, body: unknown) => {
     res.statusCode = status; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body));
   };
@@ -35,13 +51,14 @@ export function serve(projectArg: string, port: number, baseOpts: Options = {}, 
   const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
   const server = createServer(async (req, res) => {
     try {
-      if (!LOCAL_HOST.test(String(req.headers.host ?? ''))) return json(res, 403, { error: 'codemap only answers to localhost' });
+      if (!LOCAL_HOST.test(String(req.headers.host ?? ''))) return json(res, 403, { error: 'CodeMap only answers to localhost' });
       const url = new URL(req.url ?? '/', 'http://localhost');
       if (url.pathname === '/graph.json') {
         res.setHeader('content-type', 'application/json');
-        const body = JSON.stringify(remember(await analyze(project, opts))); // re-analyzed on every load, so Refresh picks up edits
-        if (/\bgzip\b/.test(String(req.headers['accept-encoding']))) { res.setHeader('content-encoding', 'gzip'); res.end(gzipSync(body)); }
-        else res.end(body);
+        const reuse = packed && Date.now() - packed.at < freshMs();         // read a moment ago (e.g. at startup): good enough
+        const p = await getGraph(url.searchParams.has('refresh') ? true : !reuse);   // ?refresh=1 (the Sync button) always reads again
+        if (/\bgzip\b/.test(String(req.headers['accept-encoding']))) { res.setHeader('content-encoding', 'gzip'); res.end(p.gz ??= gzipSync(p.json)); }
+        else res.end(p.json);
         return;
       }
       if (url.pathname === '/state') {
@@ -67,7 +84,7 @@ export function serve(projectArg: string, port: number, baseOpts: Options = {}, 
         const rel = (url.searchParams.get('path') ?? '').replace(/\\/g, '/');
         const bad = !rel || rel.includes('\0') || rel.startsWith('/') || /^[a-zA-Z]:/.test(rel) || rel.split('/').some(s => s === '..' || s === '');
         if (bad) return json(res, 400, { error: 'bad path' });
-        if (!known.size) remember(await analyze(project, opts));           // asked before the page loaded the graph
+        if (!known.size) await getGraph(false);                             // asked before the page loaded the graph
         if (!known.has(rel) || !langOf(rel)) return json(res, 404, { error: 'not a code file of this project' });
         const abs = join(project, rel);
         if (statSync(abs).size > MAX_BYTES) return json(res, 413, { error: 'file too big to show' });
@@ -83,6 +100,8 @@ export function serve(projectArg: string, port: number, baseOpts: Options = {}, 
       if (rel.includes('..')) { res.statusCode = 400; res.end(); return; }
       const body = await readFile(join(dist, rel));
       res.setHeader('content-type', TYPES[extname(rel)] ?? 'application/octet-stream');
+      // The page itself must never be served from the browser's cache (it names the current build); the built files have hashed names, so those may be kept.
+      res.setHeader('cache-control', rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');
       res.end(body);
     } catch (e) {
       const isGraph = req.url?.startsWith('/graph.json');
@@ -99,7 +118,8 @@ export function serve(projectArg: string, port: number, baseOpts: Options = {}, 
     });
     server.listen(port, '127.0.0.1', () => {
       const actual = (server.address() as { port: number }).port;
-      if (!quiet) console.log(`codemap → http://localhost:${actual}  (analyzing ${project})`);
+      if (!quiet) console.log(`CodeMap → http://localhost:${actual}  (analyzing ${project})`);
+      void getGraph(false).catch(() => {});                              // start reading the project now, while the browser is still opening
       ok({ server, port: actual });
     });
   });

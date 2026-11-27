@@ -1,11 +1,14 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { hierarchy, tree } from 'd3-hierarchy';
 import { colorOf, type GNode, type Index } from './data';
 import { FiltersContext, type Filters } from './filters';
 import { dirProgress, type Progress } from './progress';
+import { CenterButton } from './CenterButton';
 
 interface T { node: GNode; kids: T[] }
 export interface Reveal { id: string; nonce: number }
+const FIT_MIN = 0.45;      // never shrink the tree below this to fit it (text stays readable); then we centre on the folder you clicked instead
+const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** Which nodes survive the current filters? Folders survive only if something below them does (when filtering). */
 function keepSet(idx: Index, f: Filters): Set<string> | undefined {
@@ -47,7 +50,7 @@ const ancestors = (id: string): string[] => {
   return out;
 };
 
-export function TreeView({ idx, onOpenFile, reveal, explored, progress }: { idx: Index; onOpenFile: (id: string) => void; reveal?: Reveal; explored?: ReadonlySet<string>; progress?: Progress }) {
+export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, progress }: { idx: Index; onOpenFile: (id: string) => void; onOpenFolder?: (id: string) => void; reveal?: Reveal; explored?: ReadonlySet<string>; progress?: Progress }) {
   const rootId = 'dir:.';
   const f = useContext(FiltersContext);
   const [open, setOpen] = useState<Set<string>>(() => {
@@ -72,17 +75,58 @@ export function TreeView({ idx, onOpenFile, reveal, explored, progress }: { idx:
 
   const nodes = layout.descendants();
   const seenIds = useRef<Set<string> | null>(null);                       // null on the very first render: nothing animates in then
-  const entering = (id: string) => seenIds.current !== null && !seenIds.current.has(id);
+  const enterIds = useRef<Set<string>>(new Set());                        // nodes that just appeared; they keep their "enter" class (so re-renders, e.g. the refit glide, don't cancel the animation)
+  if (seenIds.current !== null) {
+    const fresh = nodes.map(n => n.data.node.id).filter(id => !seenIds.current!.has(id));
+    if (fresh.length) enterIds.current = new Set(fresh);
+  }
+  const entering = (id: string) => enterIds.current.has(id);
   useEffect(() => { seenIds.current = new Set(nodes.map(n => n.data.node.id)); });
   const minY = Math.min(...nodes.map(n => n.x!));
   const maxY = Math.max(...nodes.map(n => n.x!));
+  /** Where the camera should be so the whole tree is on screen and centred; if that would be too small, centre on `focusId` at a readable size. */
+  const fitView = (focusId?: string) => {
+    if (!box.current) return;
+    const { clientWidth: W, clientHeight: H } = box.current;
+    const contentW = Math.max(...nodes.map(n => n.y!)) + 200;          // deepest column + room for its name
+    const contentH = maxY - minY;
+    const kFit = Math.min(1, (H - 140) / (contentH + 40), (W - 80) / contentW);
+    const focus = focusId ? nodes.find(n => n.data.node.id === focusId) : undefined;
+    const x = Math.max(24, (W - contentW * Math.max(kFit, FIT_MIN)) / 2);
+    if (kFit >= FIT_MIN || !focus) {
+      const k = Math.max(kFit, FIT_MIN);
+      return { k, x, y: (H - contentH * k) / 2 - 40 };                 // (the drawing adds 40px below the top edge)
+    }
+    return { k: FIT_MIN, x, y: H / 2 - 40 + minY * FIT_MIN - focus.x! * FIT_MIN };
+  };
+
+  // first paint: scale the whole tree to fit AND centre it in the window (it used to sit against the top-left corner)
   const fitted = useRef(false);
-  if (!fitted.current) { // first render: scale so the whole tree is visible
+  useLayoutEffect(() => {
+    if (fitted.current || !box.current) return;
     fitted.current = true;
-    const k = Math.min(1, Math.max(0.55, (window.innerHeight - 140) / (maxY - minY + 40)));
-    if (k < view.k) setTimeout(() => setView(v => ({ ...v, k })), 0);
-  }
-  const toggle = (id: string) => setOpen(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+    const v = fitView(); if (!v) return;
+    setView({ ...v, k: Math.max(0.55, v.k) });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // after you open or close a folder the tree changes size: glide so it all fits on screen again (centred on the folder if it is too big)
+  const wantFit = useRef<string | undefined>(undefined);
+  const [glide, setGlide] = useState(false);
+  const glideTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useLayoutEffect(() => {
+    const id = wantFit.current;
+    if (!id) return;
+    wantFit.current = undefined;
+    const v = fitView(id); if (!v) return;
+    if (!reducedMotion()) { setGlide(true); clearTimeout(glideTimer.current); glideTimer.current = setTimeout(() => setGlide(false), 650); }
+    setView(v);
+  }, [layout]); // eslint-disable-line react-hooks/exhaustive-deps
+  const center = () => {                                                // the compass button: everything back on screen, centred
+    const v = fitView(); if (!v) return;
+    if (!reducedMotion()) { setGlide(true); clearTimeout(glideTimer.current); glideTimer.current = setTimeout(() => setGlide(false), 650); }
+    setView({ ...v, k: Math.max(0.55, v.k) });
+  };
+  const toggle = (id: string) => { wantFit.current = id; setOpen(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; }); };
 
   // "reveal" from the search box: expand ancestors, highlight, then pan to it once the layout has updated
   useEffect(() => { if (reveal) { setOpen(s => new Set([...s, ...ancestors(reveal.id)])); setHl(reveal.id); } }, [reveal]);
@@ -97,12 +141,12 @@ export function TreeView({ idx, onOpenFile, reveal, explored, progress }: { idx:
   const shown = nodes.filter(n => n.data.node.kind === 'file').length;
   return (
     <div className="tree" ref={box}
-      onWheel={e => setView(v => { const k = Math.min(2.5, Math.max(0.3, v.k * (e.deltaY < 0 ? 1.1 : 0.9))); return { ...v, k }; })}
-      onPointerDown={e => { drag.current = { x: e.clientX - view.x, y: e.clientY - view.y }; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); }}
-      onPointerMove={e => drag.current && setView(v => ({ ...v, x: e.clientX - drag.current!.x, y: e.clientY - drag.current!.y }))}
-      onPointerUp={() => (drag.current = null)}>
+      onWheel={e => { setGlide(false); setView(v => { const k = Math.min(2.5, Math.max(0.3, v.k * (e.deltaY < 0 ? 1.1 : 0.9))); return { ...v, k }; }); }}
+      onPointerDown={e => { setGlide(false); drag.current = { x: e.clientX - view.x, y: e.clientY - view.y }; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); }}
+      onPointerMove={e => { const d = drag.current; if (d) setView(v => ({ ...v, x: e.clientX - d.x, y: e.clientY - d.y })); }}   // (read the drag now: the update runs later, maybe after you let go, when drag.current is already null)
+      onPointerUp={() => (drag.current = null)} onPointerCancel={() => (drag.current = null)} onLostPointerCapture={() => (drag.current = null)}>
       <svg width="100%" height="100%">
-        <g transform={`translate(${view.x},${view.y - minY * view.k + 40}) scale(${view.k})`}>
+        <g className={glide ? 'glide' : ''} style={{ transform: `translate(${view.x}px, ${view.y - minY * view.k + 40}px) scale(${view.k})` }}>
           {layout.links().map(l => (
             <path key={l.target.data.node.id} className={`tlink ${entering(l.target.data.node.id) ? 'enter' : ''}`}
               d={`M${l.source.y},${l.source.x} C${(l.source.y! + l.target.y!) / 2},${l.source.x} ${(l.source.y! + l.target.y!) / 2},${l.target.x} ${l.target.y},${l.target.x}`}
@@ -130,6 +174,13 @@ export function TreeView({ idx, onOpenFile, reveal, explored, progress }: { idx:
                 <text x={isDir ? 18 : 14} dy="5" className={isDir ? 'dirname' : 'fname'}>
                   {g.name}{isDir && !effOpen.has(g.id) && nKids ? ` (${nKids})` : ''}
                 </text>
+                {isDir && onOpenFolder && (                                  // hover a folder: open it (all its files as small boxes) in Relations
+                  <g className="tgo" transform={`translate(${18 + (g.name.length + (!effOpen.has(g.id) && nKids ? String(nKids).length + 3 : 0)) * 7.4 + 18},0)`}
+                    onClick={e => { e.stopPropagation(); onOpenFolder(g.id); }}>
+                    <title>Open this folder in Relations</title>
+                    <circle r={10} /><text textAnchor="middle" dy="4">↗</text>
+                  </g>
+                )}
                 </g>
               </g>
             );
@@ -137,6 +188,7 @@ export function TreeView({ idx, onOpenFile, reveal, explored, progress }: { idx:
         </g>
       </svg>
       {keep && <div className="count">{shown} file{shown === 1 ? '' : 's'} match your filters</div>}
+      <CenterButton onClick={center} />
       <div className="hint">Drag to move · scroll to zoom · click a folder to open it · click a file to see what it connects to</div>
     </div>
   );

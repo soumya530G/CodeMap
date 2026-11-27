@@ -1,5 +1,5 @@
 import type { SyntaxNode } from '../parser.js';
-import type { FileFacts } from '../types.js';
+import type { FileFacts, RawSelfCall } from '../types.js';
 import { collectSelfRefs, collectUsage } from './usage.js';
 import { InstanceCollector, collectMembers } from './members.js';
 
@@ -8,13 +8,15 @@ export function extractPy(root: SyntaxNode, withMembers = true): FileFacts {
   const f: FileFacts = { imports: [], defs: [], uses: [] };
   const importRanges: [number, number][] = [];
 
+  const isGuarded = (n: SyntaxNode) => { for (let p = n.parent; p; p = p.parent) if (p.type === 'try_statement' || p.type === 'if_statement') return true; return false; };
   const visitImports = (n: SyntaxNode) => {
     importRanges.push([n.startIndex, n.endIndex]);
+    const guarded = isGuarded(n) ? { guarded: true } : {};
     if (n.type === 'import_statement') {
       for (const c of n.namedChildren) {
         const mod = c.type === 'aliased_import' ? c.childForFieldName('name')! : c;
         const alias = c.type === 'aliased_import' ? c.childForFieldName('alias')?.text : undefined;
-        if (mod.type === 'dotted_name') f.imports.push({ spec: mod.text, names: ['*'], alias, locals: [alias ?? mod.text.split('.')[0]], line: n.startPosition.row + 1 });
+        if (mod.type === 'dotted_name') f.imports.push({ spec: mod.text, names: ['*'], alias, locals: [alias ?? mod.text.split('.')[0]], line: n.startPosition.row + 1, ...guarded });
       }
     } else if (n.type === 'import_from_statement') {
       const mod = n.childForFieldName('module_name');
@@ -25,7 +27,7 @@ export function extractPy(root: SyntaxNode, withMembers = true): FileFacts {
         else if (c.type === 'dotted_name') { names.push(c.text); locals.push(c.text); }
         else if (c.type === 'aliased_import') { names.push(c.childForFieldName('name')!.text); locals.push(c.childForFieldName('alias')?.text ?? c.childForFieldName('name')!.text); }
       }
-      if (mod) f.imports.push({ spec: mod.text, names, locals, line: n.startPosition.row + 1 });
+      if (mod) f.imports.push({ spec: mod.text, names, locals, line: n.startPosition.row + 1, ...guarded });
     }
   };
   // imports can be nested in if/try/function bodies; find them all without walking every node
@@ -94,5 +96,48 @@ export function extractPy(root: SyntaxNode, withMembers = true): FileFacts {
           || (p?.type === 'assignment' && p.childForFieldName('left')?.id === id.id);
       });
   }
+  if (withMembers) collectPySelfCalls(root, f);
   return f;
+}
+
+/** `self.m()` inside a class (the first parameter, whatever it is called), `super().m()`, and `ClassName.m()` for classes of this file. */
+function collectPySelfCalls(root: SyntaxNode, f: FileFacts) {
+  const classes = root.descendantsOfType('class_definition');
+  const names = new Set(classes.map(c => c.childForFieldName('name')?.text).filter((x): x is string => !!x));
+  if (!names.size) return;
+  const calls: RawSelfCall[] = [], seen = new Set<string>(), bases: Record<string, string[]> = {};
+  const isCall = (a: SyntaxNode) => a.parent?.type === 'call' && a.parent.childForFieldName('function')?.id === a.id;
+  const add = (cls: string, member: string, line: number, sup?: boolean, call?: boolean) => {
+    const k = `${cls}\u0000${member}\u0000${line}\u0000${sup ? 1 : 0}\u0000${call ? 1 : 0}`;
+    if (!seen.has(k)) { seen.add(k); calls.push({ cls, member, line, ...(sup ? { super: true } : {}), ...(call ? { call: true } : {}) }); }
+  };
+  const nearestClass = (n: SyntaxNode) => { for (let p = n.parent; p; p = p.parent) if (p.type === 'class_definition') return p; };
+  for (const c of classes) {
+    const cname = c.childForFieldName('name')?.text;
+    if (!cname) continue;
+    // every base counts, also `mixins.Base`, `Generic[T]` and `with_metaclass(M, Base)`: one we cannot follow into the project means a library may add members
+    const bs = (c.childForFieldName('superclasses')?.namedChildren ?? []).filter(x => x.type !== 'comment').map(x => x.text);                // (a `metaclass=...` counts too: it can add methods)
+    if (c.parent?.type === 'decorated_definition') bs.push('@decorated');                                                                   // (so can a class decorator)
+    if (bs.length) bases[cname] = bs;
+    for (const holder of c.childForFieldName('body')?.namedChildren ?? []) {
+      const m = holder.type === 'decorated_definition' ? holder.childForFieldName('definition') : holder;
+      if (m?.type !== 'function_definition') continue;
+      if (holder.type === 'decorated_definition' && /@staticmethod\b/.test(holder.text.slice(0, holder.text.indexOf('def ')))) continue;   // no self
+      const first = m.childForFieldName('parameters')?.namedChildren[0];
+      const me = first?.type === 'identifier' ? first.text : undefined;
+      for (const a of m.descendantsOfType('attribute')) {
+        if (nearestClass(a)?.id !== c.id) continue;                                      // a nested class has its own `self`
+        const obj = a.childForFieldName('object'), attr = a.childForFieldName('attribute');
+        if (!attr) continue;
+        if (me && obj?.type === 'identifier' && obj.text === me) add(cname, attr.text, a.startPosition.row + 1, false, isCall(a));
+        else if (obj?.type === 'call' && obj.childForFieldName('function')?.text === 'super') add(cname, attr.text, a.startPosition.row + 1, true, isCall(a));
+      }
+    }
+  }
+  for (const a of root.descendantsOfType('attribute')) {                          // Widget.make(): a class of this file, named
+    const obj = a.childForFieldName('object'), attr = a.childForFieldName('attribute');
+    if (obj?.type === 'identifier' && names.has(obj.text) && attr) add(obj.text, attr.text, a.startPosition.row + 1, false, isCall(a));
+  }
+  if (calls.length) f.selfCalls = calls;
+  if (Object.keys(bases).length) f.classBases = bases;
 }

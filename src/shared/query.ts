@@ -47,7 +47,7 @@ export function buildIndex(g: Graph): QueryIndex {
       for (const line of e.lines?.length ? e.lines : [0]) {
         const caller = line ? enclosing(e.from, line)?.id ?? e.from : e.from;       // no enclosing function: module-level code of the file
         if (caller === e.to) continue;                                              // a function mentioning itself (recursion) isn't a caller of itself
-        const ref: Ref = { caller, callee: e.to, file: e.from, line, confidence: e.confidence };
+        const ref: Ref = { caller, callee: e.to, file: e.from, line, confidence: e.guessLines ? (e.guessLines.includes(line) ? 'heuristic' : 'exact') : e.confidence };
         push(callersOf, e.to, ref); push(calleesOf, caller, ref);
       }
     } else if (e.kind === 'imports' && e.from.startsWith('file:') && e.to.startsWith('file:')) {
@@ -109,7 +109,7 @@ export function whoUses(ix: QueryIndex, targetId: string): UserOf[] {
 
 // ───────────────────────────── what breaks if I change X ─────────────────────────────
 
-export interface Affected { id: string; name: string; path?: string; line?: number; depth: number; via: string; confidence: Confidence }
+export interface Affected { id: string; name: string; path?: string; line?: number; depth: number; via: string; viaId: string; confidence: Confidence }   // via: the name of what it reaches through; viaId: its id (the parent in the tree of dependants)
 export interface Blast {
   target: string;
   layers: Affected[][];                 // layers[0] = direct users, layers[1] = users of those, ...
@@ -137,7 +137,7 @@ export function blastRadius(ix: QueryIndex, targetId: string, maxDepth = 10): Bl
         seen.add(r.caller);
         const n = ix.byId.get(r.caller);
         const conf: Confidence = f.conf === 'heuristic' || r.confidence === 'heuristic' ? 'heuristic' : 'exact';
-        layer.push({ id: r.caller, name: n?.name ?? r.caller, path: n?.path, line: r.line || undefined, depth, via: ix.byId.get(f.id)?.name ?? f.id, confidence: conf });
+        layer.push({ id: r.caller, name: n?.name ?? r.caller, path: n?.path, line: r.line || undefined, depth, via: ix.byId.get(f.id)?.name ?? f.id, viaId: f.id, confidence: conf });
         if (r.caller.startsWith('sym:')) next.push({ id: r.caller, conf });          // keep going through functions; a file ends the branch
       }
     // importing a file is a dependency too (one hop only: who imports the target's file)
@@ -146,7 +146,7 @@ export function blastRadius(ix: QueryIndex, targetId: string, maxDepth = 10): Bl
         if (seen.has(e.from)) continue;
         seen.add(e.from);
         const n = ix.byId.get(e.from);
-        layer.push({ id: e.from, name: n?.name ?? e.from, path: n?.path, line: e.lines?.[0], depth, via: ix.byId.get(targetId)?.name ?? targetId, confidence: e.confidence });
+        layer.push({ id: e.from, name: n?.name ?? e.from, path: n?.path, line: e.lines?.[0], depth, via: ix.byId.get(targetId)?.name ?? targetId, viaId: targetId, confidence: e.confidence });
       }
     if (layer.length) level.push(layer.sort((a, b) => (a.path ?? '').localeCompare(b.path ?? '') || (a.line ?? 0) - (b.line ?? 0)));
     frontier = next;
@@ -199,4 +199,101 @@ function rebuild(prev: Map<string, Step>, end: string): Step[] {
   const steps: Step[] = [];
   for (let at = end, st = prev.get(at); st; at = st.from, st = prev.get(at)) steps.unshift(st);
   return steps;
+}
+
+// ───────────────────────────── what's dead ─────────────────────────────
+
+export interface DeadItem { id: string; name: string; path?: string; line?: number; kind: string }
+export interface Dead {
+  files: DeadItem[];       // code files nothing imports or uses
+  symbols: DeadItem[];     // functions / classes / types nothing references (in files that are otherwise alive)
+  endpoints: DeadItem[];   // routes no client in the project calls
+  skipped: { tests: number; entryFiles: number };
+}
+
+const CODE_LANGS = new Set(['python', 'go', 'javascript', 'typescript', 'tsx']);
+const isTestPath = (p: string) => /(^|\/)(tests?|__tests__|spec|e2e)\//i.test(p) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(p) || /_test\.(go|py)$/.test(p) || /(^|\/)(test_[^/]*\.py|conftest\.py)$/.test(p);
+const isEntryPath = (p: string) => /(^|\/)(main|index|app|server|cli|__main__|__init__|setup|manage|wsgi|asgi)\.(py|go|[cm]?[jt]sx?)$/.test(p) || /\.config\.[cm]?[jt]s$/.test(p) || /\.d\.ts$/.test(p);
+const DEAD_SYMS = new Set(['function', 'class', 'struct', 'interface', 'type', 'enum']);
+
+/**
+ * What nothing seems to use. Conservative on purpose: tests, entry points (main, index, __init__…) and methods are left out,
+ * because they are reached by something outside the code (a runner, an interface, reflection). Dynamic use stays invisible.
+ */
+export function deadCode(ix: QueryIndex): Dead {
+  const files: DeadItem[] = [], symbols: DeadItem[] = [], endpoints: DeadItem[] = [];
+  const skipped = { tests: 0, entryFiles: 0 };
+  const deadFiles = new Set<string>();
+  const item = (n: GNode): DeadItem => ({ id: n.id, name: n.name, path: n.path, line: n.line, kind: n.symKind ?? n.kind });
+  const byPath = (a: DeadItem, b: DeadItem) => (a.path ?? '').localeCompare(b.path ?? '') || (a.line ?? 0) - (b.line ?? 0) || a.name.localeCompare(b.name);
+
+  for (const f of ix.g.nodes) {
+    if (f.kind !== 'file' || !f.lang || !CODE_LANGS.has(f.lang) || !f.path) continue;
+    if (isTestPath(f.path)) { skipped.tests++; continue; }
+    const syms = ix.symbolsOf.get(f.id) ?? [];
+    if (isEntryPath(f.path) || syms.some(s => s.name === 'main' && s.symKind === 'function')) { skipped.entryFiles++; continue; }
+    const imported = (ix.importersOf.get(f.id) ?? []).length > 0;
+    const usedFromOutside = syms.some(s => (ix.callersOf.get(s.id) ?? []).some(r => r.file !== f.id));
+    const serves = syms.some(s => ix.endpointsOfHandler.has(s.id)) || ix.endpointsOfHandler.has(f.id);
+    if (!imported && !usedFromOutside && !serves) { files.push(item(f)); deadFiles.add(f.id); }
+  }
+  for (const s of ix.g.nodes) {
+    if (s.kind !== 'symbol' || !s.path || !DEAD_SYMS.has(s.symKind ?? '')) continue;
+    const fid = `file:${s.path}`;
+    if (deadFiles.has(fid) || isTestPath(s.path)) continue;
+    if (/^(main|init)$|^__.*__$|^(Test|Benchmark|Example)[A-Z_]/.test(s.name)) continue;
+    if ((ix.callersOf.get(s.id) ?? []).length || ix.endpointsOfHandler.has(s.id)) continue;
+    symbols.push(item(s));
+  }
+  for (const e of ix.g.nodes) {
+    if (e.kind !== 'endpoint' || (ix.clientsOf.get(e.id) ?? []).length) continue;
+    const hp = ix.byId.get(ix.handlerOf.get(e.id) ?? '')?.path ?? e.path;
+    if (hp && isTestPath(hp)) continue;                                           // a route that only exists in tests / fixtures
+    endpoints.push(item(e));
+  }
+  return { files: files.sort(byPath), symbols: symbols.sort(byPath), endpoints: endpoints.sort(byPath), skipped };
+}
+
+// ───────────────────────────── things that are used but not there ─────────────────────────────
+
+export interface MissingItem { file: string; path: string; line: number; spec: string; name?: string; target?: string; suggest?: string; owner?: string }
+export interface Missing {
+  names: MissingItem[];    // imported from a project file that does not define the name
+  files: MissingItem[];    // imported from a file that does not exist
+  methods: MissingItem[];  // self.x() / this.x() where the class (and what it inherits, in the project) has no x
+  members: MissingItem[];  // Go: pkg.X where the project package has no X
+}
+
+/** Does a relative import climb out of the folder CodeMap was pointed at? Then the file may well exist: we just cannot see it. */
+function leavesProject(fromPath: string, spec: string): boolean {
+  const stack = fromPath.split('/').slice(0, -1);
+  for (const s of spec.split('/')) {
+    if (s === '..') { if (!stack.length) return true; stack.pop(); } else if (s !== '.' && s !== '') stack.push(s);
+  }
+  return false;
+}
+
+const RUNTIME_MODULE = /(^|\.)six\.moves(\.|$)/;   // modules that only exist while the program runs
+const ASSET_SPEC = /\.(css|scss|sass|less|json|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|eot|mp[34]|webm|txt|md|html|wasm|node|vue|svelte)$/i;
+
+/**
+ * Imports that cannot work. Conservative: a name only counts as missing when it appears nowhere in the file it is imported from;
+ * a file only counts as missing when the import is a project-relative path to code. Generated files (not committed) and
+ * path aliases from a config file can still show up: the list is for checking, not proof.
+ */
+export const missingCount = (m: Missing) => m.names.length + m.files.length + m.methods.length + m.members.length;
+export function missingThings(ix: QueryIndex): Missing {
+  const names: MissingItem[] = [], files: MissingItem[] = [], methods: MissingItem[] = [], members: MissingItem[] = [];
+  for (const f of ix.g.nodes) {
+    if (f.kind !== 'file' || !f.path || !f.raw) continue;
+    for (const m of f.raw.missingRefs ?? []) (m.kind === 'method' ? methods : members).push({ file: f.id, path: f.path, line: m.line, spec: m.in ?? '', name: m.name, owner: m.owner, target: m.in, suggest: m.suggest });
+    for (const i of f.raw.imports) {
+      for (const m of i.missing ?? []) names.push({ file: f.id, path: f.path, line: i.line, spec: i.spec, name: m.name, target: m.in, suggest: m.suggest });
+      const relative = i.spec.startsWith('.') && !i.guarded;
+      if (i.unresolved && relative && /^\.+$/.test(i.spec)) { for (const n of i.names.filter(x => x !== '*')) names.push({ file: f.id, path: f.path, line: i.line, spec: i.spec, name: n }); }   // `from . import x`: x is neither a name nor a module of that package
+      else if (i.unresolved && relative && !ASSET_SPEC.test(i.spec) && !RUNTIME_MODULE.test(i.spec) && !leavesProject(f.path, i.spec)) files.push({ file: f.id, path: f.path, line: i.line, spec: i.spec });
+    }
+  }
+  const order = (a: MissingItem, b: MissingItem) => a.path.localeCompare(b.path) || a.line - b.line || (a.name ?? '').localeCompare(b.name ?? '');
+  return { names: names.sort(order), files: files.sort(order), methods: methods.sort(order), members: members.sort(order) };
 }

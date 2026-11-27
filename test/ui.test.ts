@@ -3,14 +3,14 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execSync } from 'node:child_process';
 import type { Server } from 'node:http';
-import { cpSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { serve } from '../src/serve.js';
 import { Browser, findChromium } from './helpers/browser.js';
 
 const chromium = findChromium();
 const skip = chromium ? false : 'no Chromium found';
-let b: Browser; let api = ''; let prefix = ''; let gopkg = ''; let methods = ''; let ov = ''; let many = ''; const servers: Server[] = [];
+let b: Browser; let calls = ''; let deep = ''; let fan = ''; let api = ''; let prefix = ''; let gopkg = ''; let methods = ''; let ov = ''; let many = ''; let chain = ''; const servers: Server[] = [];
 
 const HOME = resolve('test/.tmp-home-ui');                 // where the servers keep saved state during these tests (never your real one)
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -18,13 +18,13 @@ before(async () => {
   if (skip) return;
   process.env.CODEMAP_HOME = HOME; rmSync(HOME, { recursive: true, force: true });
   execSync('npx vite build viewer', { stdio: 'ignore' });              // the server serves viewer/dist
-  for (const [dir, set] of [['test/fixtures/api', (u: string) => (api = u)], ['test/fixtures/prefix', (u: string) => (prefix = u)], ['test/fixtures/gopkg', (u: string) => (gopkg = u)], ['test/fixtures/methods', (u: string) => (methods = u)], ['test/fixtures/overview', (u: string) => (ov = u)], ['test/fixtures/many', (u: string) => (many = u)]] as const) {
+  for (const [dir, set] of [['test/fixtures/api', (u: string) => (api = u)], ['test/fixtures/prefix', (u: string) => (prefix = u)], ['test/fixtures/gopkg', (u: string) => (gopkg = u)], ['test/fixtures/methods', (u: string) => (methods = u)], ['test/fixtures/overview', (u: string) => (ov = u)], ['test/fixtures/many', (u: string) => (many = u)], ['test/fixtures/fan', (u: string) => (fan = u)], ['test/fixtures/deep', (u: string) => (deep = u)], ['test/fixtures/calls', (u: string) => (calls = u)], ['test/fixtures/chain', (u: string) => (chain = u)]] as const) {
     const { server, port } = await serve(dir, 0, {}, true);
     servers.push(server); set(`http://127.0.0.1:${port}`);
   }
   b = await Browser.launch(chromium!);
 });
-after(async () => { await b?.close(); servers.forEach(s => s.close()); delete process.env.CODEMAP_HOME; rmSync(HOME, { recursive: true, force: true }); rmSync('test/.tmp-state-ui', { recursive: true, force: true }); });
+after(async () => { rmSync('test/.tmp-cap', { recursive: true, force: true }); await b?.close(); servers.forEach(s => s.close()); delete process.env.CODEMAP_HOME; rmSync(HOME, { recursive: true, force: true }); rmSync('test/.tmp-state-ui', { recursive: true, force: true }); });
 
 /**
  * Load a page with nothing remembered: browser storage and the server's saved state are wiped first. We visit a blank 404 page of
@@ -32,11 +32,18 @@ after(async () => { await b?.close(); servers.forEach(s => s.close()); delete pr
  */
 async function fresh(url: string, ready?: string) {
   await b.goto(new URL('/__blank', url).href, 'document.body');
+  await b.send('Page.resetNavigationHistory');                     // the tab's history is capped at 50 entries; a full one makes Chrome drop our first step (a long test run fills it)
   await b.eval('localStorage.clear()');
   rmSync(HOME, { recursive: true, force: true });
   await b.goto(url, ready);
+  await b.waitFor(`document.readyState === 'complete'`);          // (Chrome turns a history step made before the load event ends into a replace: wait, like a person would)
 }
-const activeTab = () => b.eval<string>(`document.querySelector('nav button.on')?.textContent ?? ''`);
+/** The browser's own Back button (goes to the previous history entry, like a real click; a script's history.back() can be skipped by Chrome). */
+const browserBack = async () => {
+  const h = await b.send('Page.getNavigationHistory');
+  await b.send('Page.navigateToHistoryEntry', { entryId: h.result.entries[h.result.currentIndex - 1].id });
+};
+const activeTab = () => b.eval<string>(`((document.querySelector('nav button.on')?.getAttribute('aria-label') ?? '') + ' ' + (document.querySelector('nav button.on')?.textContent ?? ''))`);
 const search = async (q: string) => { await b.type('.search input', q); await b.waitFor(`document.querySelector('.results .hit')`); await b.key('Enter'); };
 
 test('opens on the Tree tab and shows the project (regression: blank page without ?tab=)', { skip }, async () => {
@@ -91,13 +98,19 @@ test('api filter: hiding GET removes GET endpoints', { skip }, async () => {
 
 test('relations: debug panel explains the file; third-party filter hides package imports', { skip }, async () => {
   await fresh(`${api}/?file=file:web/client.ts`, `document.querySelector('.card')`);
+  assert.equal(await b.eval(`[...document.querySelectorAll('.card .open-all')].some(x => x.textContent === 'ⓘ')`), false, 'the ⓘ button is hidden by default');
+  await b.click('.filters > button'); await b.click('.opt', 'Details for debugging'); await b.click('.filters > button');
   await b.click('.open-all', 'ⓘ');
   await b.waitFor(`document.querySelector('.dbg')`);
   assert.match(await b.eval<string>(`document.querySelector('.dbg').innerText`), /axios/);
-  const axiosRow = `[...document.querySelectorAll('.card .row .from')].some(x => x.textContent.includes('axios'))`;   // flat list: the package name is on the row
-  assert.equal(await b.eval(axiosRow), true);
-  await b.click('.filters > button'); await b.click('.chip', 'third-party');
-  await b.waitFor(`!(${axiosRow})`);
+  const axiosRow = `[...document.querySelectorAll('.card .pkgs .row .name')].some(x => x.textContent === 'axios')`;   // packages live in their own folded list
+  assert.equal(await b.eval(`document.querySelector('.card .pkgs') === null`), true, 'no Packages list until it is selected in Filters');
+  await b.click('.filters > button'); await b.click('.opt', 'Packages');
+  await b.waitFor(`document.querySelector('.card .pkgs .grp-head')`);
+  await b.click('.card .pkgs .grp-head');
+  await b.waitFor(axiosRow);
+  await b.click('.opt', 'Packages');
+  await b.waitFor(`!(${axiosRow}) && !document.querySelector('.card .pkgs')`);                  // the whole list goes away
 });
 
 test('relations: "imported by" opens the importing file with an arrow into this box', { skip }, async () => {
@@ -125,19 +138,19 @@ test('go same-package references show as rows and can be hidden with the same-pa
   await b.waitFor(`!(${hasHelper})`);
 });
 
-test('boxes are calm by default: no "What\'s inside" or "Used by" unless you tick them', { skip }, async () => {
+test('boxes are calm by default: no "Defined here" or "Used by" unless you tick them', { skip }, async () => {
   await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
-  const optional = `[...document.querySelectorAll('.card .toggle')].filter(t => /inside|Used by/.test(t.textContent)).length`;
+  const optional = `[...document.querySelectorAll('.card .toggle')].filter(t => /Defined here|Used by/.test(t.textContent)).length`;
   assert.equal(await b.eval(optional), 0);
   await b.click('.filters > button');
-  await b.click('.opt', "What's inside"); await b.click('.opt', 'Used by');
+  await b.click('.opt', "Defined here"); await b.click('.opt', 'Used by');
   await b.waitFor(`${optional} === 2`);
 });
 
-test("What's inside lists things in the order they are written in the file (not alphabetically)", { skip }, async () => {
+test("Defined here lists things in the order they are written in the file (not alphabetically)", { skip }, async () => {
   await fresh(`${methods}/?file=file:ts/lib.ts`, `document.querySelector('.card')`);
-  await b.click('.filters > button'); await b.click('.opt', "What's inside");
-  await b.click('.toggle', "What's inside");
+  await b.click('.filters > button'); await b.click('.opt', "Defined here");
+  await b.click('.toggle', "Defined here");
   await b.waitFor(`document.querySelector('.card .row.def')`);
   // lib.ts: helper (line 1), Widget (2), Widget.make (4), Widget.run (5). Alphabetical would start with "Widget".
   assert.deepEqual(await b.eval<string[]>(`[...document.querySelectorAll('.card .row.def .name')].map(x => x.textContent)`), ['helper', 'Widget', 'Widget.make', 'Widget.run']);
@@ -156,15 +169,57 @@ test('boxes list what a file uses as one flat list in file order; "Group by sour
 test('rows stay short: no file name on clickable rows (it is in the tooltip), unless you tick "Which file each one comes from"', { skip }, async () => {
   await fresh(`${gopkg}/?file=file:a.go`, `document.querySelector('.card .row.flatrow')`);
   const first = `document.querySelector('.card .row.flatrow')`;
-  assert.match(await b.eval<string>(`${first}.querySelector('.from').textContent`), /^line \d+$/);          // just where it is in this file
+  assert.equal(await b.eval<string>(`${first}.querySelector('.from').textContent`), '');                    // calm by default: no line numbers
   assert.match(await b.eval<string>(`${first}.title`), /^From b\.go/);                                       // where it leads, on hover
-  await b.click('.filters > button'); await b.click('.opt', 'Which file each one comes from');
+  await b.click('.filters > button'); await b.click('.opt', 'Line numbers');
+  await b.waitFor(`/^line \\d+$/.test(${first}.querySelector('.from').textContent)`);                       // just where it is in this file
+  await b.click('.opt', 'Which file each one comes from');
   await b.waitFor(`/b\\.go · line \\d+/.test(${first}.querySelector('.from').textContent)`);
 });
 
-test('rows you cannot click through (packages) still say where they come from', { skip }, async () => {
-  await fresh(`${api}/?file=file:web/client.ts`, `document.querySelector('.card .row.flatrow')`);
-  assert.ok(await b.eval<boolean>(`[...document.querySelectorAll('.card .row.flatrow .from')].some(x => x.textContent.includes('📦 axios'))`));
+test('Line numbers are optional: hidden by default (rows and the "N lines" on top of a box), shown when ticked; the ×N count stays', { skip }, async () => {
+  await fresh(`${many}/?file=file:a.py`, `document.querySelector('.card .row.flatrow')`);
+  const text = () => b.eval<string>(`document.querySelector('.card').innerText`);
+  const before = await text();
+  assert.doesNotMatch(before, /\bline \d+/); assert.doesNotMatch(before, /\d+ lines/);
+  await b.click('.filters > button'); await b.click('.opt', 'Line numbers');
+  await b.waitFor(`/\\bline \\d+/.test(document.querySelector('.card').innerText) && /\\d+ lines/.test(document.querySelector('.card').innerText)`);
+  await b.click('.opt', 'Line numbers');
+  await b.waitFor(`!/\\bline \\d+/.test(document.querySelector('.card').innerText) && !/\\d+ lines/.test(document.querySelector('.card').innerText)`);
+});
+
+test('Filters saved before Packages became optional (it used to be on) start with it off', { skip }, async () => {
+  await fresh(`${fan}/?file=file:pk.py`, `document.querySelector('.card')`);
+  await b.eval(`fetch('/state', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ project: { filters: { showExternal: true } } }) }).then(r => r.status)`);
+  await b.goto(`${fan}/?file=file:pk.py`, `document.querySelector('.card')`);
+  await b.eval(`new Promise(r => setTimeout(r, 400))`);
+  assert.equal(await b.eval(`document.querySelector('.card .pkgs') === null`), true, 'the old "on" is not carried over');
+  await b.click('.filters > button'); await b.click('.opt', 'Packages');                  // and choosing it again sticks across a reload
+  await b.waitFor(`document.querySelector('.card .pkgs')`);
+  await b.eval(`new Promise(r => setTimeout(r, 600))`);                                  // (saved a moment after the click)
+  await b.goto(`${fan}/?file=file:pk.py`, `document.querySelector('.card')`);
+  await b.waitFor(`document.querySelector('.card .pkgs')`);
+});
+
+test('Packages: one folded list per box, one row per package with its names and a </> that shows where this file uses it', { skip }, async () => {
+  await fresh(`${fan}/?file=file:pk.py`, `document.querySelector('.card')`);
+  const rows = `document.querySelectorAll('.card .pkgs .grp-rows .row')`;
+  assert.equal(await b.eval(`document.querySelector('.card .pkgs') === null`), true, 'hidden until Packages is ticked in Filters');
+  await b.click('.filters > button'); await b.click('.opt', 'Packages'); await b.click('.filters > button');
+  assert.equal(await b.eval(`document.querySelectorAll('.card .row.flatrow').length`), 0, 'nothing from the project here, so no main-list rows');
+  assert.match(await b.eval<string>(`document.querySelector('.card .pkgs .grp-head').innerText`), /Packages\s*1/);       // fastapi (os is built-in: hidden until ticked)
+  assert.equal(await b.eval(`${rows}.length`), 0, 'folded by default');
+  await b.click('.card .pkgs .grp-head');
+  await b.waitFor(`${rows}.length === 1`);
+  assert.match(await b.eval<string>(`${rows}[0].innerText`), /fastapi[\s\S]*3 names/);
+  await b.click('.card .pkgs .pkgrow');                                                 // click the row: the full list of names
+  await b.waitFor(`document.querySelector('.card .pkgnames')`);
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.card .pkgnames .pn')].map(x => x.textContent)`), ['FastAPI', 'Response', 'UploadFile']);
+  await b.click('.card .pkgs .codebtn');                                                // </>: where THIS file uses it
+  await b.waitFor(`document.querySelector('.drawer .ln.focus')`);
+  const drawer = await b.eval<string>(`document.querySelector('.drawer').innerText`);
+  assert.match(drawer, /fastapi/); assert.match(drawer, /Where it's used/);
+  assert.doesNotMatch(drawer, /What it does/, 'a package has no source in the project to show');
 });
 
 test('boxes can be closed one by one, and "Clear all" empties the canvas', { skip }, async () => {
@@ -179,6 +234,26 @@ test('boxes can be closed one by one, and "Clear all" empties the canvas', { ski
   await b.waitFor(`${nodes} === 0 && document.querySelector('.msg')`);
   assert.match(await b.eval<string>(`document.querySelector('.msg').innerText`), /All clear/);
   assert.equal(await b.eval(`!!document.querySelector('.clear-all')`), false, 'button hides when there is nothing to clear');
+});
+
+test('Tidy up leaves every box clear of the top bar and the action strip (it zooms out a little to make room)', { skip }, async () => {
+  await fresh(`${fan}/?file=file:hub.py`, `document.querySelector('.card')`);              // a file that uses 15 others: lots of boxes
+  await b.click('.open-all', 'open all');
+  await b.waitFor(`document.querySelector('.ask-top')`);
+  await b.click('.ask-top');
+  await b.waitFor(`document.querySelectorAll('.react-flow__node').length >= 12`);
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);
+  await realClick(`document.querySelector('.tidy')`);
+  await b.waitFor(`document.querySelector('.react-flow.tidying') === null`, 4000);
+  await b.eval(`new Promise(r => setTimeout(r, 700))`);                                   // the camera glide
+  const m = await b.eval<{ top: number; left: number; barBottom: number; stripRight: number; bottom: number; right: number; h: number; w: number }>(`(() => {
+    const rs = [...document.querySelectorAll('.react-flow__node')].map(n => n.getBoundingClientRect()), f = document.querySelector('.react-flow').getBoundingClientRect();
+    return { top: Math.min(...rs.map(r => r.top)), left: Math.min(...rs.map(r => r.left)), bottom: Math.max(...rs.map(r => r.bottom)), right: Math.max(...rs.map(r => r.right)),
+      barBottom: document.querySelector('.canvas-bar').getBoundingClientRect().bottom, stripRight: document.querySelector('.vtools').getBoundingClientRect().right, h: f.bottom, w: f.right };
+  })()`);
+  assert.ok(m.top >= m.barBottom - 1, `boxes start at ${m.top}, under the top bar (${m.barBottom})`);
+  assert.ok(m.left >= m.stripRight - 1, `boxes start at ${m.left}, under the action strip (${m.stripRight})`);
+  assert.ok(m.bottom <= m.h && m.right <= m.w, 'and nothing is cut off at the other edges');
 });
 
 test('Tidy up lines boxes into columns without overlap, even after they were dragged on top of each other', { skip }, async () => {
@@ -205,6 +280,914 @@ test('Tidy up lines boxes into columns without overlap, even after they were dra
   assert.equal(after.length, 3);
   assert.equal(overlaps(after), false, `still overlapping: ${JSON.stringify(after)}`);
   assert.ok(new Set(after.map(r => Math.round(r.x))).size >= 2, 'at least two columns');
+});
+
+test('Dragging a box toward the edge never scrolls the canvas away by itself', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.card')`);
+  await b.click('.open-all', 'open all');
+  await b.waitFor(`document.querySelectorAll('.react-flow__node').length === 3`);
+  await b.eval(`new Promise(r => setTimeout(r, 1000))`);
+  const view = () => b.eval<string>(`document.querySelector('.react-flow__viewport').style.transform`);
+  const before = await view();
+  const r = await b.eval<{ x: number; y: number }>(`(() => { const r = document.querySelectorAll('.react-flow__node')[1].querySelector('.card-head').getBoundingClientRect(); return { x: r.x + 120, y: r.y + r.height / 2 }; })()`);
+  await b.drag(r.x, r.y, r.x + 10, r.y - 600);                                          // drag well past the top edge of the canvas
+  await b.eval(`new Promise(r => setTimeout(r, 800))`);
+  assert.equal(await view(), before, 'the camera stayed where it was');
+  assert.equal(await b.eval(`document.querySelectorAll('.react-flow__node').length`), 3, 'all boxes still there');
+});
+
+test('Text size (Cozy / Compact) lives in Filters, not the top bar, and still switches the size', { skip }, async () => {
+  await fresh(`${prefix}/`, `document.querySelector('.tnode')`);
+  assert.equal(await b.eval(`document.querySelector('nav .density-btn') === null`), true, 'no size button in the top bar');
+  assert.equal(await b.eval(`document.documentElement.dataset.density`), 'cozy');
+  await b.click('.filters > button'); await b.click('.chip', 'Compact');
+  await b.waitFor(`document.documentElement.dataset.density === 'compact'`);
+  await b.click('.chip', 'Cozy');
+  await b.waitFor(`document.documentElement.dataset.density === 'cozy'`);
+  assert.equal(await b.eval(`document.querySelector('nav button[title="Sync latest code"]') !== null`), true, 'the sync button says Sync latest code');
+});
+
+test('Reset puts every Relations option back (checkboxes and chips), and the Filters count includes them', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.card')`);
+  await b.click('.filters > button');
+  for (const label of ["Defined here", 'Used by', 'Which file each one comes from', 'Group by source file', 'Built-in libraries', 'Packages']) await b.click('.opt', label);
+  await b.click('.chip', 'same-package');
+  await b.waitFor(`/Filters \\(7\\)/.test(document.querySelector('.filters > button').textContent)`);       // six boxes ticked + one chip off
+  await b.click('.reset');
+  await b.waitFor(`document.querySelector('.filters > button').textContent.trim() === '⚙ Filters'`);
+  assert.equal(await b.eval(`document.querySelectorAll('.panel .opt input:checked').length`), 0, 'every checkbox is off again');
+  const on = await b.eval<string[]>(`[...document.querySelectorAll('.panel .chip.on')].map(x => x.textContent)`);
+  assert.ok(on.some(x => /same-package/.test(x)), `the chip is back on: ${on}`);
+  assert.equal(await b.eval(`document.querySelector('.reset') === null`), true, 'nothing left to reset');
+});
+
+test('Opening or closing a folder in the Tree refits the whole tree on screen (it no longer runs off the bottom)', { skip }, async () => {
+  await fresh(`${deep}/?tab=tree`, `document.querySelector('.tnode')`);
+  await b.eval(`new Promise(r => setTimeout(r, 400))`);
+  const nodes = `document.querySelectorAll('.tree .tnode').length`;
+  const inView = () => b.eval<{ ok: boolean; worst: string }>(`(() => {
+    const box = document.querySelector('.tree').getBoundingClientRect();
+    const rs = [...document.querySelectorAll('.tree .tnode')].map(n => n.getBoundingClientRect());
+    const out = rs.filter(r => r.top < box.top - 1 || r.bottom > box.bottom + 1 || r.left < box.left - 1 || r.right > box.right + 1);
+    return { ok: out.length === 0, worst: out.length + ' of ' + rs.length + ' outside; box ' + Math.round(box.top) + '-' + Math.round(box.bottom) };
+  })()`);
+  assert.equal((await inView()).ok, true, 'everything fits to begin with');
+  const before = await b.eval<number>(nodes);
+  await b.clickSvg('.tnode', 'sub');                                                    // a folder with 20 files: the tree gets much taller
+  await b.waitFor(`${nodes} >= ${before + 20}`);
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);                                 // the glide finishes
+  const open = await inView();
+  assert.equal(open.ok, true, `after opening, the whole tree is on screen: ${open.worst}`);
+  await b.clickSvg('.tnode', 'sub');                                                    // close it again
+  await b.waitFor(`${nodes} === ${before}`);
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);
+  const closed = await inView();
+  assert.equal(closed.ok, true, `and after closing: ${closed.worst}`);
+});
+
+// ---------- folders in Relations ----------
+const hoverMini = async (name: string) => {
+  const p = await b.eval<{ x: number; y: number }>(`(() => { const e = [...document.querySelectorAll('.mini')].find(m => m.textContent.trim() === ${JSON.stringify(name)}); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
+};
+const unhover = () => b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 700 });
+const edgeCount = `document.querySelectorAll('.react-flow__edge').length`;
+const minis = `document.querySelectorAll('.mini').length`;
+/** A real mouse click on the element an expression finds. It first checks the mouse can reach it (a box with pointer events switched off would pass a script click but not a person's). */
+const realClick = async (find: string) => {
+  const probe = () => b.eval<{ x: number; y: number; hit: boolean } | null>(`(() => { const e = ${find}; if (!e) return null; const r = e.getBoundingClientRect(); const x = r.x + r.width / 2, y = r.y + r.height / 2; const top = document.elementFromPoint(x, y); return { x, y, hit: !!top && (top === e || e.contains(top)) }; })()`);
+  let p = await probe();
+  for (let i = 0; i < 15 && p; i++) {                                                   // wait until it holds still (the camera may be gliding), like a person would
+    await sleep(120);
+    const q = await probe();
+    const still = q && Math.abs(q.x - p.x) < 0.5 && Math.abs(q.y - p.y) < 0.5;
+    p = q;
+    if (still) break;
+  }
+  assert.ok(p, `nothing to click: ${find}`);
+  assert.equal(p!.hit, true, `a real mouse can reach it: ${find} (covered by: ${await b.eval(`(() => { const e = document.elementFromPoint(${p!.x}, ${p!.y}); return e ? e.tagName + '.' + e.className : 'nothing'; })()`)})`);
+  for (const type of ['mousePressed', 'mouseReleased']) await b.send('Input.dispatchMouseEvent', { type, x: p!.x, y: p!.y, button: 'left', clickCount: 1 });
+};
+const clickChip = (name: string) => realClick(`[...document.querySelectorAll('.fchip')].find(c => c.querySelector('.mname').textContent === ${JSON.stringify(name)})`);
+const panelBtn = (title: string, panel = 0) => `[...document.querySelectorAll('.fpanel')][${panel}].querySelector('.fbtn[title^="${title}"]')`;
+
+test('Folders in Relations: the project root is one panel; click a folder chip to open it, a closed folder holds its files, closing it closes what was inside', { skip }, async () => {
+  await fresh(`${deep}/?file=dir:.`, `document.querySelector('.fpanel')`);
+  assert.equal(await b.eval(`document.querySelectorAll('.fpanel').length`), 1);
+  assert.match(await b.eval<string>(`document.querySelector('.fpanel').innerText`), /deep[\s\S]*29 files/);
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.fchip .mname')].map(x => x.textContent)`), ['a', 'b', 'c']);
+  assert.equal(await b.eval(minis), 0, 'the root has no files of its own');
+  await clickChip('a');
+  await b.waitFor(`${minis} === 3 && document.querySelectorAll('.fpanel').length === 2`);
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.fchip .mname')].map(x => x.textContent).sort()`), ['b', 'c', 'sub']);
+  await clickChip('sub');
+  await b.waitFor(`${minis} === 23`);                                                   // 3 + the 20 in a/sub
+  assert.match(await b.eval<string>(`document.querySelector('.prog .num').textContent`), /^0 \/ 29$/, 'looking at small boxes is not exploring: the progress did not move');
+  await b.eval(`new Promise(r => setTimeout(r, 300))`);                                 // (undo groups changes made within a split second, like "open all")
+  await realClick(`[...document.querySelectorAll('.fpanel')].find(p => p.querySelector('.fname').textContent === 'a').querySelector('.fbtn[title="Close this folder"]')`);
+  await b.waitFor(`${minis} === 0 && document.querySelectorAll('.fpanel').length === 1`);       // a and a/sub both closed
+  await b.click('.canvas-tools .undo');
+  await b.waitFor(`${minis} === 23`);                                                   // one undo brings both back
+});
+
+test('Folders: no arrows until you point at a file; its arrows (and what it uses / is used by) show only while you do', { skip }, async () => {
+  await fresh(`${prefix}/?file=dir:py`, `document.querySelector('.mini')`);
+  await b.eval(`new Promise(r => setTimeout(r, 600))`);
+  assert.equal(await b.eval(edgeCount), 0, 'calm by default');
+  await hoverMini('main.py');
+  await b.waitFor(`${edgeCount} >= 1`);
+  assert.equal(await b.eval(`[...document.querySelectorAll('.mini')].every(n => getComputedStyle(n).opacity === '1')`), true, 'no file box dims while you point at one (that made the page flicker)');
+  await unhover();
+  await b.waitFor(`${edgeCount} === 0`);
+});
+
+test('Clear all (🧹) works on the page you are on: Files clears the full boxes only, the Map goes back to the top panel only', { skip }, async () => {
+  await fresh(`${deep}/?file=dir:a`, `document.querySelector('.mini')`);
+  const fileNodes = `document.querySelectorAll('.react-flow__node-file').length`;
+  await realClick(panelBtn('Open this folder'));
+  await b.waitFor(`${fileNodes} === 3`);
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);
+  await b.click('.clear-all');                                                          // on the Files page
+  await b.waitFor(`${fileNodes} === 0 && document.querySelector('.page-empty')`);
+  await b.click('.pageswitch button', 'Map');
+  await b.waitFor(`${minis} === 3`);                                                    // the Map is untouched
+  await clickChip('sub');
+  await b.waitFor(`document.querySelectorAll('.fpanel').length === 2`);
+  await b.eval(`new Promise(r => setTimeout(r, 300))`);
+  await b.click('.clear-all');                                                          // on the Map: back to the top panel
+  await b.waitFor(`document.querySelectorAll('.fpanel').length === 1 && ${minis} === 3`);
+  await b.click('.pageswitch button', 'Files');
+  await b.click('.canvas-tools .undo');                                                 // one undo steps back through the Map reset
+  await b.waitFor(`document.querySelector('.pageswitch')`);
+});
+
+test('A </> button on every box opens the whole file in the code drawer (and says so when the file is longer than the drawer shows)', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.card')`);
+  await b.click('.card .codebtn-head');
+  await b.waitFor(`document.querySelector('.drawer .ln')`);
+  assert.match(await b.eval<string>(`document.querySelector('.drawer header').innerText`), /main\.py/);
+  assert.match(await b.eval<string>(`document.querySelector('.drawer .dbody h4').innerText`), /The file/);
+  assert.equal(await b.eval(`document.querySelector('.drawer .code-note') === null`), true, 'a short file is shown in full, no note');
+  rmSync('test/.tmp-cap', { recursive: true, force: true }); mkdirSync('test/.tmp-cap/long', { recursive: true });
+  writeFileSync('test/.tmp-cap/long/big.py', Array.from({ length: 450 }, (_, i) => `v${i} = ${i}`).join('\n') + '\n');
+  const { server, port } = await serve('test/.tmp-cap/long', 0, {}, true); servers.push(server);
+  await fresh(`http://127.0.0.1:${port}/?file=file:big.py`, `document.querySelector('.card')`);
+  await b.click('.card .codebtn-head');
+  await b.waitFor(`document.querySelector('.drawer .code-note')`);
+  assert.match(await b.eval<string>(`document.querySelector('.drawer .code-note').innerText`), /first 400 of 450 lines/);
+});
+
+// ---------- Impact: what breaks / how A reaches B ----------
+const hoverBox = async (sel: string, text: string) => {
+  const p = await b.eval<{ x: number; y: number }>(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find(x => x.textContent.includes(${JSON.stringify(text)})); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
+};
+
+test('Impact: "What breaks if I change this?" in the code drawer plays the radar for a few seconds, then shows the layers of what depends on it', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
+  await realClick(`document.querySelector('.card .codebtn-head')`);
+  await b.waitFor(`document.querySelector('.drawer .dactions')`);
+  await realClick(`[...document.querySelectorAll('.dactions button')].find(x => /What breaks/.test(x.textContent))`);
+  await b.waitFor(`document.querySelector('.radar')`);                                  // the show
+  assert.match(await b.eval<string>(`document.querySelector('.radar').innerText`), /Measuring the blast radius of items\.py/);
+  assert.equal(await b.eval(`document.querySelectorAll('.radar .pulse').length >= 3 && !!document.querySelector('.radar .hand b')`), true, 'circles and a clock hand');
+  assert.match(await b.eval<string>(`document.querySelector('.pageswitch button.on').textContent`), /^Impact/, 'the answer is already there underneath');
+  await b.waitFor(`!document.querySelector('.radar')`, 7000);                           // and it ends by itself (about 3.5 seconds)
+  assert.equal(await b.eval(`document.querySelector('.inode.k-target .ilab').textContent`), 'items.py');
+  assert.ok(await b.eval<number>(`document.querySelectorAll('.inode.k-affected').length`) >= 1);
+  assert.match(await b.eval<string>(`document.querySelector('.impact-banner').innerText`), /If you change items\.py[\s\S]*depend/);
+  await b.waitFor(`document.querySelectorAll('.react-flow__edge').length >= 1`, 4000);        // a line (with an arrowhead) to what each box uses
+});
+
+test('Impact: the radar can be skipped with a click or Esc, and is not shown at all with reduced motion', { skip }, async () => {
+  const start = async () => {
+    await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
+    await realClick(`document.querySelector('.card .codebtn-head')`);
+    await b.waitFor(`document.querySelector('.drawer .dactions')`);
+    await realClick(`[...document.querySelectorAll('.dactions button')].find(x => /What breaks/.test(x.textContent))`);
+  };
+  await start();
+  await b.waitFor(`document.querySelector('.radar')`);
+  await realClick(`document.querySelector('.radar')`);                                  // click to skip
+  await b.waitFor(`!document.querySelector('.radar')`, 2500);
+  await start();
+  await b.waitFor(`document.querySelector('.radar')`);
+  await b.key('Escape');
+  await b.waitFor(`!document.querySelector('.radar')`, 2500);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    await start();
+    await b.waitFor(`document.querySelector('.inode.k-target')`);
+    assert.equal(await b.eval(`document.querySelector('.radar') === null`), true, 'no animation when the system asks for less motion');
+  } finally { await b.emulate([]); }
+});
+
+test('Impact boxes have a </> button that shows the code behind them (and the target\'s own box too)', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    await realClick(`document.querySelector('.card .codebtn-head')`);
+    await b.waitFor(`document.querySelector('.drawer .dactions')`);
+    await realClick(`[...document.querySelectorAll('.dactions button')].find(x => /What breaks/.test(x.textContent))`);
+    await b.waitFor(`document.querySelector('.inode.k-affected .icode')`);
+    await b.eval(`new Promise(r => setTimeout(r, 600))`);
+    assert.equal(await b.eval(`document.querySelectorAll('.inode.k-more .icode').length`), 0, '"+ N more" has none');
+    await realClick(`document.querySelector('.inode.k-affected .icode')`);
+    await b.waitFor(`document.querySelector('.drawer') && !document.querySelector('.drawer .code-loading') && document.querySelector('.drawer').innerText.length > 60`);
+    assert.ok(await b.eval<boolean>(`!!document.querySelector('.impact-banner')`), 'still on the Impact page (a click on </> does not open the file)');
+    assert.equal(await b.eval(`document.querySelectorAll('.react-flow__node-file').length`), 0, 'no file box was opened');
+  } finally { await b.emulate([]); }
+});
+
+test('Impact: pointing at a box lights the chain back to what you change; clicking opens its file; ✕ and ← leave the page', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    await realClick(`document.querySelector('.card .codebtn-head')`);
+    await b.waitFor(`document.querySelector('.drawer .dactions')`);
+    await realClick(`[...document.querySelectorAll('.dactions button')].find(x => /What breaks/.test(x.textContent))`);
+    await b.waitFor(`document.querySelector('.inode.k-affected')`);
+    await b.eval(`new Promise(r => setTimeout(r, 700))`);
+    const affected = await b.eval<string>(`document.querySelector('.inode.k-affected .ilab').textContent`);
+    await hoverBox('.inode.k-affected', affected);
+    await b.waitFor(`document.querySelectorAll('.inode.lit').length >= 2 && document.querySelectorAll('.react-flow__edge-path').length >= 1`);
+    assert.equal(await b.eval(`[...document.querySelectorAll('.inode')].every(n => getComputedStyle(n).opacity === '1')`), true, 'nothing else dims while you point at a box (only the chain lights up)');
+    await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 700 });
+    await b.waitFor(`document.querySelectorAll('.inode.lit').length === 0`);
+    // click a box: its file opens on the Files page
+    await realClick(`document.querySelector('.inode.k-affected')`);
+    await b.waitFor(`document.querySelectorAll('.react-flow__node-file').length >= 2 && /^Files/.test(document.querySelector('.pageswitch button.on').textContent)`);
+    await b.click('.pageswitch button', 'Impact');                                      // still there: back to it
+    await b.waitFor(`document.querySelector('.inode.k-target')`);
+    await realClick(`document.querySelector('.canvas-tools .back')`);                    // ← goes back to the page we came from
+    await b.waitFor(`/^Files/.test(document.querySelector('.pageswitch button.on').textContent)`);
+    await b.click('.pageswitch button', 'Impact');
+    await realClick(`document.querySelector('.pageswitch .x')`);                         // ✕ closes the Impact page
+    await b.waitFor(`![...document.querySelectorAll('.pageswitch button')].some(x => /Impact/.test(x.textContent))`);
+  } finally { await b.emulate([]); }
+});
+
+test('Impact: sweeping the mouse across many boxes never blanks the page (boxes must not be rebuilt on hover)', { skip }, async () => {
+  await fresh(`${fan}/`, `document.querySelector('.tnode')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    await b.type('.search input', 'blast m01.py'); await b.waitFor(`document.querySelector('.results .hit.ask')`); await b.key('Enter');
+    await b.waitFor(`document.querySelectorAll('.inode.k-affected').length >= 2`);
+    await b.eval(`new Promise(r => setTimeout(r, 700))`);
+    // watch every frame: how many boxes are hidden (React Flow hides a box it has not measured yet)
+    await b.eval(`(() => { window.__worst = 0; const tick = () => { const n = [...document.querySelectorAll('.react-flow__node')].filter(x => getComputedStyle(x).visibility === 'hidden').length; if (n > window.__worst) window.__worst = n; window.__raf = requestAnimationFrame(tick); }; tick(); })()`);
+    const centres = await b.eval<{ x: number; y: number }[]>(`[...document.querySelectorAll('.inode.k-affected')].map(e => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })`);
+    for (let round = 0; round < 3; round++) for (const c of centres) { await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: c.x, y: c.y }); await b.eval(`new Promise(r => setTimeout(r, 40))`); }
+    assert.equal(await b.eval(`window.__worst`), 0, 'no box was ever hidden while the mouse moved over the boxes');
+  } finally { await b.eval(`cancelAnimationFrame(window.__raf)`); await b.emulate([]); }
+});
+
+test('Impact: "Path to…" asks for the other end, then shows the chain A -> ... -> B (or says there is none)', { skip }, async () => {
+  await fresh(`${deep}/?file=file:a/x1.py`, `document.querySelector('.card')`);        // (no relations here: the picker still works and says there is no path)
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    await realClick(`document.querySelector('.card .codebtn-head')`);
+    await b.waitFor(`document.querySelector('.drawer .dactions')`);
+    await realClick(`[...document.querySelectorAll('.dactions button')].find(x => /Path to/.test(x.textContent))`);
+    await b.waitFor(`document.querySelector('.picker input')`);
+    await b.type('.picker input', 'y1.py');
+    await b.waitFor(`document.querySelector('.picker .phit')`);
+    await realClick(`document.querySelector('.picker .phit')`);
+    await b.waitFor(`document.querySelector('.impact-banner')`);
+    assert.match(await b.eval<string>(`document.querySelector('.impact-banner').innerText`), /No path between x1\.py and y1\.py/);
+    assert.equal(await b.eval(`document.querySelectorAll('.inode').length`), 2);
+  } finally { await b.emulate([]); }
+  // a real chain: top -> mid -> leaf, asked from the row of `top` in "Defined here"
+  await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    await b.click('.filters > button'); await b.click('.opt', 'Defined here'); await b.click('.filters > button');
+    await b.click('.toggle', 'Defined here');
+    await realClick(`[...document.querySelectorAll('.card .row.def')].find(r => r.querySelector('.name').textContent === 'top').querySelector('.codebtn')`);
+    await b.waitFor(`document.querySelector('.drawer .dactions')`);
+    assert.match(await b.eval<string>(`document.querySelector('.drawer header').innerText`), /top/);
+    await realClick(`[...document.querySelectorAll('.dactions button')].find(x => /Path to/.test(x.textContent))`);
+    await b.type('.picker input', 'leaf');
+    await b.waitFor(`document.querySelector('.picker .phit')`);
+    await realClick(`[...document.querySelectorAll('.picker .phit')].find(h => /c\.py/.test(h.textContent))`);
+    await b.waitFor(`document.querySelectorAll('.inode').length === 3`);               // top, mid, leaf
+    assert.match(await b.eval<string>(`document.querySelector('.impact-banner').innerText`), /top reaches leaf in 2 steps/);
+    assert.deepEqual(await b.eval(`[...document.querySelectorAll('.inode .ilab')].map(x => x.textContent)`), ['top', 'mid', 'leaf']);
+    await b.waitFor(`document.querySelectorAll('.react-flow__edge').length === 2`);
+    assert.match(await b.eval<string>(`document.querySelector('.react-flow__edgelabel-renderer, .react-flow__edges').parentElement.innerText`), /uses/);
+  } finally { await b.emulate([]); }
+});
+
+test('Back on the toolbar climbs one level in a folder view: Files -> Map -> Tree', { skip }, async () => {
+  await fresh(`${deep}/?file=dir:a`, `document.querySelector('.mini')`);
+  const page = () => b.eval<string>(`document.querySelector('.pageswitch button.on')?.textContent ?? ''`);
+  await realClick(panelBtn('Open this folder'));
+  await b.waitFor(`document.querySelectorAll('.react-flow__node-file').length === 3`);
+  assert.match(await page(), /^Files/);
+  await b.click('.canvas-tools .back');                                                 // Files -> Map
+  await b.waitFor(`/^Map/.test(document.querySelector('.pageswitch button.on')?.textContent ?? '')`);
+  assert.equal(await b.eval(`document.querySelectorAll('.react-flow__node-file').length`), 0, 'we are on the Map');
+  await b.click('.canvas-tools .back');                                                 // Map -> Tree
+  await b.waitFor(`document.querySelector('.tnode')`);
+  assert.match(await activeTab(), /Tree/);
+});
+
+test('Folders: after "open all folders" the same button says "close all folders" and closes them again', { skip }, async () => {
+  await fresh(`${deep}/?file=dir:.`, `document.querySelector('.fpanel')`);
+  const btn = `[...document.querySelectorAll('.fpanel')][0].querySelector('.fbtn[title$="inside this one"]')`;   // (its label flips between open and close)
+  assert.equal(await b.eval<string>(`${btn}.textContent`), 'open all folders');
+  await realClick(btn);
+  await b.waitFor(`document.querySelectorAll('.fpanel').length === 5`);                // root, a, a/sub, b, c
+  await b.waitFor(`${btn}.textContent === 'close all folders'`);
+  await b.eval(`new Promise(r => setTimeout(r, 300))`);
+  await realClick(btn);
+  await b.waitFor(`document.querySelectorAll('.fpanel').length === 1 && ${btn}.textContent === 'open all folders'`);
+});
+
+test('Folders: Map and Files are two pages; clicking a small file box opens its full box on Files, and the Map keeps the small one (marked, arrows on)', { skip }, async () => {
+  await fresh(`${prefix}/?file=dir:py`, `document.querySelector('.mini')`);
+  await b.eval(`new Promise(r => setTimeout(r, 600))`);
+  const fileNodes = `document.querySelectorAll('.react-flow__node-file').length`;
+  const on = () => b.eval<string>(`document.querySelector('.pageswitch button.on').textContent`);
+  assert.match(await on(), /^Map/);
+  assert.equal(await b.eval(fileNodes), 0);
+  const before = await b.eval<number>(minis);
+  await realClick(`[...document.querySelectorAll('.mini')].find(m => m.textContent.trim() === 'main.py')`);
+  await b.waitFor(`${fileNodes} === 1`);
+  assert.match(await on(), /^Files/, 'a click on a file box takes you to its full box');
+  assert.equal(await b.eval(minis), 0, 'the Files page shows only full boxes');
+  assert.equal(await b.eval(`document.querySelectorAll('.fpanel, .fchip').length`), 0);
+  assert.match(await b.eval<string>(`document.querySelector('.pageswitch button.on small').textContent`), /^1$/, 'a count on Files');
+  assert.match(await b.eval<string>(`document.querySelector('.prog .num').textContent`), /^1 \/ 9$/, 'opening a full box counts as exploring that one file');
+  await b.click('.pageswitch button', 'Map');
+  await b.waitFor(`${minis} === ${before}`);
+  assert.equal(await b.eval(`document.querySelectorAll('.mini.opened').length`), 1, 'the small box is marked as open');
+  await b.waitFor(`${edgeCount} >= 1`);                                                 // and keeps its arrows on
+  assert.equal(await b.eval(fileNodes), 0, 'no full boxes on the Map: nothing can overlap');
+  await b.click('.canvas-tools .undo');                                                 // the undo reverses the opening
+  await b.waitFor(`document.querySelectorAll('.mini.opened').length === 0`);
+});
+
+test('Folders: each page remembers its own camera', { skip }, async () => {
+  await fresh(`${deep}/?file=dir:a`, `document.querySelector('.mini')`);
+  await b.eval(`new Promise(r => setTimeout(r, 800))`);
+  const view = () => b.eval<string>(`document.querySelector('.react-flow__viewport').style.transform`);
+  const mapView = await view();
+  await b.eval(`[...document.querySelectorAll('.pageswitch button')].find(x => /Files/.test(x.textContent)).click()`);
+  await b.waitFor(`document.querySelector('.page-empty')`);
+  await b.eval(`[...document.querySelectorAll('.pageswitch button')].find(x => /Map/.test(x.textContent)).click()`);
+  await b.waitFor(`document.querySelectorAll('.mini').length > 0`);
+  await b.eval(`new Promise(r => setTimeout(r, 400))`);
+  assert.equal(await view(), mapView, 'back on the Map the camera is where you left it');
+});
+
+test('Folders: "open files" on a panel opens its files as full boxes on the Files page, lined up; a lot asks first', { skip }, async () => {
+  await fresh(`${deep}/?file=dir:a`, `document.querySelector('.mini')`);
+  const fileNodes = `document.querySelectorAll('.react-flow__node-file').length`;
+  await realClick(panelBtn('Open this folder'));
+  await b.waitFor(`${fileNodes} === 3`);                                                // a/ has three files
+  assert.match(await b.eval<string>(`document.querySelector('.pageswitch button.on').textContent`), /^Files/);
+  await b.eval(`new Promise(r => setTimeout(r, 1800))`);                                // rendered, measured, tidied
+  const rects = await b.eval<{ x: number; y: number; w: number; h: number }[]>(`[...document.querySelectorAll('.react-flow__node-file')].map(n => { const r = n.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })`);
+  const hit = rects.some((a, i) => rects.slice(i + 1).some(c => a.x < c.x + c.w - 1 && c.x < a.x + a.w - 1 && a.y < c.y + c.h - 1 && c.y < a.y + a.h - 1));
+  assert.equal(hit, false, 'no two boxes overlap');
+  // 17 files: more than a handful, so it asks first
+  await fresh(`${fan}/?file=dir:.`, `document.querySelector('.fpanel')`);
+  await realClick(panelBtn('Open this folder'));
+  await b.waitFor(`document.querySelector('.ask')`);
+  assert.match(await b.eval<string>(`document.querySelector('.ask').innerText`), /That's 17 files/);
+  assert.equal(await b.eval(fileNodes), 0, 'nothing opened yet');
+  await b.click('.ask-top');
+  await b.waitFor(`${fileNodes} === 12`);
+});
+
+test('"open all" on a box is greyed out (with a reason) when the file uses nothing else', { skip }, async () => {
+  await fresh(`${fan}/?file=file:m01.py`, `document.querySelector('.card')`);
+  assert.equal(await b.eval(`[...document.querySelectorAll('.card .open-all')].find(x => x.textContent === 'open all').disabled`), true);
+  assert.match(await b.eval<string>(`[...document.querySelectorAll('.card .open-all')].find(x => x.textContent === 'open all').title`), /Nothing to open/);
+  await fresh(`${fan}/?file=file:hub.py`, `document.querySelector('.card')`);
+  assert.equal(await b.eval(`[...document.querySelectorAll('.card .open-all')].find(x => x.textContent === 'open all').disabled`), false);
+});
+
+test('Folders: the folder view survives a trip to another tab (and its boxes still react to the mouse)', { skip }, async () => {
+  await fresh(`${prefix}/?file=dir:py`, `document.querySelector('.mini')`);
+  await b.eval(`new Promise(r => setTimeout(r, 600))`);
+  await clickChip('routers');
+  await b.waitFor(`document.querySelectorAll('.fpanel').length === 2`);
+  const count = await b.eval<number>(minis);
+  await b.click('nav .tab-tree'); await b.waitFor(`document.querySelector('.tnode')`);
+  await b.click('nav button', 'Relations');
+  await b.waitFor(`document.querySelectorAll('.fpanel').length === 2 && ${minis} === ${count}`);
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);
+  await hoverMini('main.py');
+  await b.waitFor(`${edgeCount} >= 1`);                                                 // fresh handlers, not the old canvas's
+});
+
+test('Tree: hovering a folder offers "Open this folder in Relations" without also opening or closing it', { skip }, async () => {
+  await fresh(`${deep}/?tab=tree`, `document.querySelector('.tnode')`);
+  await b.eval(`new Promise(r => setTimeout(r, 400))`);
+  const nodes = await b.eval<number>(`document.querySelectorAll('.tree .tnode').length`);
+  await b.eval(`[...document.querySelectorAll('.tree .tnode')].find(n => n.querySelector('.dirname')?.textContent.trim() === 'b').querySelector('.tgo').dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+  await b.waitFor(`document.querySelector('.fpanel')`);
+  assert.match(await activeTab(), /Relations/);
+  assert.match(await b.eval<string>(`document.querySelector('.fpanel .fname').textContent`), /^b$/);
+  assert.equal(await b.eval(minis), 3);
+  await b.click('nav .tab-tree'); await b.waitFor(`document.querySelector('.tnode')`);
+  assert.equal(await b.eval(`document.querySelectorAll('.tree .tnode').length`), nodes, 'the tree itself did not change');
+});
+
+test('Folders: a folder with very many files shows the 150 most connected first, and "+ show N more" brings the rest', { skip }, async () => {
+  rmSync('test/.tmp-cap', { recursive: true, force: true }); mkdirSync('test/.tmp-cap/one', { recursive: true });
+  writeFileSync('test/.tmp-cap/one/f000.py', 'def core():\n    return 1\n');
+  for (let i = 1; i < 160; i++) writeFileSync(`test/.tmp-cap/one/f${String(i).padStart(3, '0')}.py`, 'from f000 import core\n\ncore()\n');
+  const { server, port } = await serve('test/.tmp-cap/one', 0, {}, true); servers.push(server);
+  await fresh(`http://127.0.0.1:${port}/?file=dir:.`, `document.querySelector('.fpanel')`);
+  await b.waitFor(`${minis} === 150`);
+  assert.equal(await b.eval(`[...document.querySelectorAll('.mini .mname')].some(x => x.textContent === 'f000.py')`), true, 'the busiest file is in');
+  assert.equal(await b.eval(`[...document.querySelectorAll('.mini .mname')].some(x => x.textContent === 'f159.py')`), false, 'a quiet one is left out');
+  assert.match(await b.eval<string>(`document.querySelector('.fpanel .fsum').innerText`), /\+ show 10 more/);
+  await realClick(`document.querySelector('.fpanel .fsum .fbtn')`);
+  await b.waitFor(`${minis} === 160`);
+});
+
+test('Folders: "open all folders" asks first when it would add a lot of file boxes (next level / all / cancel)', { skip }, async () => {
+  rmSync('test/.tmp-cap', { recursive: true, force: true });
+  for (const d of ['a', 'b', 'c']) { mkdirSync(`test/.tmp-cap/two/${d}/inner`, { recursive: true }); for (let i = 0; i < 70; i++) { writeFileSync(`test/.tmp-cap/two/${d}/m${i}.py`, `v${i} = 1\n`); writeFileSync(`test/.tmp-cap/two/${d}/inner/n${i}.py`, `w${i} = 1\n`); } }
+  const { server, port } = await serve('test/.tmp-cap/two', 0, {}, true); servers.push(server);
+  await fresh(`http://127.0.0.1:${port}/?file=dir:.`, `document.querySelector('.fpanel')`);
+  await realClick(panelBtn('Open every folder'));                                      // open all folders: 6 folders, 420 files
+  await b.waitFor(`document.querySelector('.ask')`);
+  assert.match(await b.eval<string>(`document.querySelector('.ask').innerText`), /file boxes in 6 folders/);
+  assert.equal(await b.eval(minis), 0, 'nothing opened yet');
+  await b.click('.ask-no');
+  await b.waitFor(`!document.querySelector('.ask')`);
+  await realClick(panelBtn('Open every folder'));
+  await b.waitFor(`document.querySelector('.ask')`);
+  await b.click('.ask-next');                                                           // just a, b, c
+  await b.waitFor(`document.querySelectorAll('.fpanel').length === 4`);
+  assert.equal(await b.eval(minis), 210, 'their own 70 files each');
+});
+
+test('The progress pill is just a display (clicking it goes nowhere) and the logo is a cow', { skip }, async () => {
+  await fresh(`${api}/?file=file:web/client.ts`, `document.querySelector('.prog')`);
+  assert.equal(await b.eval(`document.querySelector('.prog').tagName`), 'DIV', 'not a button');
+  await b.eval(`document.querySelector('.prog').click()`);
+  await b.eval(`new Promise(r => setTimeout(r, 300))`);
+  assert.match(await activeTab(), /Relations/, 'still on the same tab');
+  assert.equal(await b.eval(`document.querySelector('.start') === null`), true, 'no Start card opened');
+  assert.equal(await b.eval(`document.querySelector('h1 .logo').textContent`), '🐮');
+  assert.equal(await b.eval(`/🐮/.test(document.querySelector('link[rel=icon]')?.getAttribute('href') ?? '')`), true, 'and the browser tab icon');
+});
+
+test('The Tree opens centred in the window (not pushed into a corner), also after a reload', { skip }, async () => {
+  const centred = async () => {
+    const m = await b.eval<{ l: number; r: number; t: number; bt: number; w: number; h: number }>(`(() => {
+      const box = document.querySelector('.tree').getBoundingClientRect();
+      const rs = [...document.querySelectorAll('.tree .tnode')].map(n => n.getBoundingClientRect());
+      return { l: Math.min(...rs.map(r => r.left)) - box.left, r: box.right - Math.max(...rs.map(r => r.right)),
+               t: Math.min(...rs.map(r => r.top)) - box.top, bt: box.bottom - Math.max(...rs.map(r => r.bottom)), w: box.width, h: box.height };
+    })()`);
+    assert.ok(Math.abs(m.l - m.r) <= m.w * 0.12, `sideways margins are balanced: ${JSON.stringify(m)}`);
+    assert.ok(Math.abs(m.t - m.bt) <= m.h * 0.18, `top and bottom margins are balanced: ${JSON.stringify(m)}`);
+  };
+  await fresh(`${api}/`, `document.querySelector('.tnode')`);
+  await b.eval(`new Promise(r => setTimeout(r, 300))`);
+  await centred();
+  await b.goto(`${api}/`, `document.querySelector('.tnode')`);                         // a plain reload
+  await b.eval(`new Promise(r => setTimeout(r, 300))`);
+  await centred();
+});
+
+test('Search box questions: "blast X" opens the Impact page straight away, and the page is still there after a visit to another tab', { skip }, async () => {
+  await fresh(`${prefix}/`, `document.querySelector('.tnode')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    await b.type('.search input', 'blast items.py');
+    await b.waitFor(`document.querySelector('.results .hit.ask')`);
+    assert.match(await b.eval<string>(`document.querySelector('.results .hit.ask').innerText`), /What breaks if I change items\.py/);
+    await b.key('Enter');
+    await b.waitFor(`document.querySelector('.impact-banner')`);
+    assert.equal(await b.eval(`document.querySelector('.inode.k-target .ilab').textContent`), 'items.py');
+    await b.eval(`document.querySelector('nav button[aria-label="Tree"]').click()`);
+    await b.waitFor(`document.querySelector('.tnode')`);
+    await b.click('nav button', 'Relations');
+    await b.waitFor(`document.querySelector('.impact-banner') && document.querySelector('.inode.k-target')`);    // kept, not dropped
+    assert.match(await b.eval<string>(`document.querySelector('.pageswitch button.on').textContent`), /^Impact/);
+  } finally { await b.emulate([]); }
+});
+
+test('Search box questions: "dead" lists what nothing uses, and a row opens it', { skip }, async () => {
+  await fresh(`${prefix}/`, `document.querySelector('.tnode')`);
+  await b.type('.search input', 'dead');
+  await b.waitFor(`document.querySelector('.results .hit.ask') || /Nothing found/.test(document.querySelector('.results')?.innerText ?? '')`);
+  assert.match(await b.eval<string>(`document.querySelector('.results').innerText`), /nothing seems to use|Nothing found/);
+});
+
+test('API boxes have a </> button: an endpoint shows its handler\'s code, and "What breaks" from there opens the Impact page', { skip }, async () => {
+  await fresh(`${api}/?tab=api`, `document.querySelector('.apinode')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    assert.ok(await b.eval<number>(`document.querySelectorAll('.apinode .codebtn-head').length`) >= 3, 'callers, endpoints and handlers all have one');
+    await realClick(`document.querySelector('.apinode .badge').closest('.apinode').querySelector('.codebtn-head')`);   // an endpoint's own box
+    await b.waitFor(`document.querySelector('.drawer .dactions')`);
+    await b.waitFor(`!document.querySelector('.drawer .code-loading') && !document.querySelector('.drawer .code-error') && /def |func |function |return/.test(document.querySelector('.drawer').innerText)`);   // the handler's code is shown
+    await realClick(`[...document.querySelectorAll('.dactions button')].find(x => /What breaks/.test(x.textContent))`);
+    await b.waitFor(`document.querySelector('.impact-banner')`);                         // jumped to Relations > Impact
+    assert.match(await b.eval<string>(`document.querySelector('.pageswitch button.on').textContent`), /^Impact/);
+  } finally { await b.emulate([]); }
+});
+
+test('The 💥 button in the action strip asks "what breaks" about the file you are on, next to Visualize all / Tidy up / Clear all', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    assert.equal(await b.eval(`document.querySelector('.vtools .blast').disabled`), false);
+    assert.match(await b.eval<string>(`document.querySelector('.vtools .blast').title`), /What breaks if I change items\.py/);
+    await realClick(`document.querySelector('.vtools .blast')`);
+    await b.waitFor(`document.querySelector('.impact-banner')`);
+    assert.equal(await b.eval(`document.querySelector('.inode.k-target .ilab').textContent`), 'items.py');
+    assert.equal(await b.eval(`document.querySelector('.vtools .blast').disabled`), true, 'already on the Impact page');
+  } finally { await b.emulate([]); }
+});
+
+test('Files page: the boxes have no glowing connector dots beside them', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
+  assert.equal(await b.eval(`[...document.querySelectorAll('.card .react-flow__handle')].every(h => getComputedStyle(h).opacity === '0')`), true);
+});
+
+test('Tree: letting go of the mouse right after moving it while dragging does not crash the page (regression: "drag.current is null" showed the Reload screen)', { skip }, async () => {
+  await fresh(`${api}/`, `document.querySelector('.tnode')`);
+  await b.eval(`(() => {
+    const t = document.querySelector('.tree'), mk = (type, x) => new PointerEvent(type, { bubbles: true, pointerId: 1, clientX: x, clientY: 100, button: 0 });
+    t.setPointerCapture = () => {};                                                    // (a script has no real pointer to capture)
+    for (let i = 0; i < 40; i++) { t.dispatchEvent(mk('pointerdown', 300)); t.dispatchEvent(mk('pointermove', 340 + i)); t.dispatchEvent(mk('pointerup', 340 + i)); }
+  })()`);
+  await b.eval(`new Promise(r => setTimeout(r, 400))`);
+  assert.equal(await b.eval(`!!document.querySelector('.crash')`), false, 'no crash screen');
+  assert.equal(await b.eval(`!!document.querySelector('.tnode')`), true, 'the tree is still there');
+});
+
+test('Rows in a box have no bullets, and nothing outside the radar glows (the radar\'s .dot style used to leak onto every .dot)', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
+  assert.equal(await b.eval(`document.querySelectorAll('.card .row.flatrow .dot').length`), 0, 'no bullet before a row');
+  assert.equal(await b.eval(`[...document.querySelectorAll('.card .dot')].every(d => getComputedStyle(d).boxShadow === 'none')`), true, 'no glow on any dot in a box');
+});
+
+const onScreen = (sel: string) => `(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight; })()`;
+
+test('Center button (compass, bottom right): brings the Tree back after you pan far away', { skip }, async () => {
+  await fresh(`${api}/`, `document.querySelector('.tnode')`);
+  assert.equal(await b.eval(`!!document.querySelector('.tree .center-btn')`), true);
+  for (let i = 0; i < 4; i++) await b.drag(900, 500, 100, 100);                          // push the tree off to the side
+  assert.equal(await b.eval(onScreen('.tnode')), false, 'lost it (the problem)');
+  await realClick(`document.querySelector('.tree .center-btn')`);
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);
+  assert.equal(await b.eval(onScreen('.tnode')), true, 'back in view');
+});
+
+test('Center button: on the Impact page it brings the boxes back after you pan away (the boxes do not move)', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    await realClick(`document.querySelector('.card .codebtn-head')`);
+    await b.waitFor(`document.querySelector('.drawer .dactions')`);
+    await realClick(`[...document.querySelectorAll('.dactions button')].find(x => /What breaks/.test(x.textContent))`);
+    await b.waitFor(`document.querySelector('.inode.k-target')`);
+    await realClick(`document.querySelector('.drawer .x, .drawer button[aria-label="Close"]')`).catch(() => {});
+    for (let i = 0; i < 6; i++) await b.drag(1000, 650, 150, 300);
+    await b.waitFor(`!(${onScreen('.inode.k-target')})`);
+    await realClick(`document.querySelector('.flow .center-btn')`);
+    await b.waitFor(onScreen('.inode.k-target'));
+  } finally { await b.emulate([]); }
+});
+
+test('"Defined here" is one inset rounded panel with a gap on every side, like the "Uses" groups (not separate full-width strips)', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
+  await b.click('.filters > button'); await b.click('.opt', 'Defined here'); await b.click('.opt', 'Used by'); await b.click('.filters > button');   // both are off until ticked
+  await b.eval(`document.querySelectorAll('.card .toggle').forEach(e => e.click()); 0`);
+  await b.waitFor(`document.querySelector('.card .row.def')`);
+  const m = await b.eval<{ gapL: number; gapR: number; panel: boolean; sameAsUses: boolean }>(`(() => {
+    const card = document.querySelector('.card').getBoundingClientRect(), row = document.querySelector('.card .row.def'), panel = row.closest('.grp.panel');
+    const p = panel.getBoundingClientRect(), g = document.querySelector('.card .grp:not(.panel)')?.getBoundingClientRect();
+    return { gapL: p.left - card.left, gapR: card.right - p.right, panel: !!panel, sameAsUses: !g || (Math.abs(g.left - p.left) < 2 && Math.abs(g.right - p.right) < 2) };
+  })()`);
+  assert.ok(m.panel && m.gapL >= 6 && m.gapR >= 6, `gaps ${m.gapL}/${m.gapR}`);
+  assert.equal(m.sameAsUses, true, 'lines up with the Uses panels above it');
+  // every section of the box (Uses groups, Defined here, Used by, Packages, notes, the debugging panel) keeps the same gap to the card's sides
+  const gaps = await b.eval<number[]>(`[...document.querySelector('.card').children].filter(e => e.matches('.grp, .empty, .dbg, .toggle')).map(e => Math.round(e.getBoundingClientRect().left - document.querySelector('.card').getBoundingClientRect().left))`);
+  assert.ok(gaps.length >= 2 && new Set(gaps).size <= 1, `all sections should share one inset, got ${JSON.stringify(gaps)}`);
+  assert.equal(await b.eval(`[...document.querySelectorAll('.card .react-flow__handle')].every(h => getComputedStyle(h).opacity === '0')`), true, 'no connector dots');
+});
+
+test('Functions that an arrow lands on (shown even when "Defined here" is off) sit in the same inset rounded panel, not as loose strips', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.card')`);
+  await b.click('.open-all', 'open all');
+  await b.waitFor(`document.querySelectorAll('.react-flow__node').length === 3`);
+  await b.waitFor(`document.querySelector('.card .row.def.hit')`);
+  const bad = await b.eval<number>(`[...document.querySelectorAll('.card .row.def')].filter(r => { const p = r.closest('.grp.panel'); if (!p) return true; const c = r.closest('.card').getBoundingClientRect(), pr = p.getBoundingClientRect(); return pr.left - c.left < 6 || c.right - pr.right < 6; }).length`);
+  assert.equal(bad, 0, 'every definition row is inside an inset panel');
+  assert.equal(await b.eval(`[...document.querySelectorAll('.card .grp.panel .row.def')].every(r => { const s = getComputedStyle(r); return s.backgroundColor === 'rgba(0, 0, 0, 0)' && s.borderRadius === '0px'; })`), true, 'rows are flat on the panel: no tint or corners of their own (they looked like stacked blobs)');
+});
+
+test('A box that uses nothing shows the note only: no empty strip under it', { skip }, async () => {
+  await fresh(`${fan}/?file=file:m01.py`, `document.querySelector('.card')`);
+  assert.match(await b.eval<string>(`document.querySelector('.card .empty').innerText`), /Nothing here/);
+  assert.equal(await b.eval(`document.querySelectorAll('.card .grp.flat').length`), 0, 'no leftover empty group');
+  // no section of any box is a thin coloured bar (a "separator"): every block with a background is a real block with content
+  assert.equal(await b.eval(`[...document.querySelectorAll('.card > *')].filter(e => !e.classList.contains('react-flow__handle') && getComputedStyle(e).backgroundColor !== 'rgba(0, 0, 0, 0)' && e.getBoundingClientRect().height < 20).length`), 0, 'no thin separator blocks');
+});
+
+test('Pasting an error trace into the search box opens the Error page with the steps in your code as a row of boxes, the failing one in red, and </> shows the failing line', { skip }, async () => {
+  await fresh(`${calls}/`, `document.querySelector('.tnode')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    const trace = 'Traceback (most recent call last):\n  File "/home/me/work/a.py", line 5, in top\n    mid()\n  File "/home/me/work/b.py", line 5, in mid\n    leaf()\n  File "/home/me/work/c.py", line 2, in leaf\n    raise ValueError("boom")\n  File "/usr/lib/python3/site-packages/lib.py", line 9, in deep\nValueError: boom';
+    await b.eval(`(() => { const i = document.querySelector('.search input'); i.focus(); const dt = new DataTransfer(); dt.setData('text', ${JSON.stringify(trace)}); i.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
+    await b.waitFor(`document.querySelector('.results .hit.ask')`);
+    assert.match(await b.eval<string>(`document.querySelector('.results .hit.ask').innerText`), /Trace this error: 3 steps[\s\S]*leaf[\s\S]*1 library frame skipped/);
+    await b.key('Enter');
+    await b.waitFor(`document.querySelector('.err-bar')`);                              // the Error page
+    assert.match(await b.eval<string>(`document.querySelector('.pageswitch button.on').textContent`), /Error/);
+    assert.match(await b.eval<string>(`document.querySelector('.err-bar').innerText`), /3 steps in your code, ending in leaf/);
+    await b.waitFor(`document.querySelectorAll('.inode').length === 3`);
+    assert.deepEqual(await b.eval(`[...document.querySelectorAll('.inode')].sort((a, b) => a.getBoundingClientRect().x - b.getBoundingClientRect().x).map(n => n.querySelector('.ilab').textContent)`), ['top', 'mid', 'leaf']);
+    assert.equal(await b.eval(`document.querySelector('.inode.k-target .ilab').textContent`), 'leaf', 'the red one is where it failed');
+    await realClick(`document.querySelector('.inode.k-target .icode')`);
+    await b.waitFor(`document.querySelector('.drawer .ln.focus')`);
+    assert.equal(await b.eval(`document.querySelector('.drawer .ln.focus .no').textContent`), '2', 'the failing line is marked');
+    assert.match(await b.eval<string>(`document.querySelector('.drawer h4').innerText`), /It failed here/);
+  } finally { await b.emulate([]); }
+});
+
+test('Pasting a trace made only of library code says that none of it is in this project', { skip }, async () => {
+  await fresh(`${calls}/`, `document.querySelector('.tnode')`);
+  await b.eval(`(() => { const i = document.querySelector('.search input'); i.focus(); const dt = new DataTransfer(); dt.setData('text', ${JSON.stringify('File "/nowhere/zzz.py", line 1, in x\n  File "/nowhere/yyy.py", line 2, in y')}); i.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
+  await b.waitFor(`/none of its files are in this project/.test(document.querySelector('.results')?.innerText ?? '')`);
+  assert.equal(await b.eval(`document.querySelectorAll('.results .hit').length`), 0);
+});
+
+test('Error page: a tab that is always there; paste a trace (or try an example) and the steps appear, the failing one red; it survives other tabs; ← and 🧹 work', { skip }, async () => {
+  await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    assert.match(await b.eval<string>(`[...document.querySelectorAll('.pageswitch button')].map(x => x.textContent).join('|')`), /Error/, 'the tab is there before you ask anything');
+    await realClick(`[...document.querySelectorAll('.pageswitch button')].find(x => /Error/.test(x.textContent))`);
+    await b.waitFor(`document.querySelector('.err-card textarea')`);                  // empty state: a big paste box
+    assert.equal(await b.eval(`!!document.querySelector('.err-example')`), true, 'an example to try');
+    // paste a trace into the box
+    const trace = 'Traceback (most recent call last):\n  File "a.py", line 5, in top\n    mid()\n  File "b.py", line 5, in mid\n    leaf()\n  File "c.py", line 2, in leaf\nValueError: boom';
+    await b.eval(`(() => { const t = document.querySelector('.err-card textarea'); t.focus(); const dt = new DataTransfer(); dt.setData('text', ${JSON.stringify(trace)}); t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
+    await b.waitFor(`document.querySelector('.err-bar')`);
+    assert.match(await b.eval<string>(`document.querySelector('.err-bar').innerText`), /3 steps in your code, ending in leaf/);
+    await b.waitFor(`document.querySelectorAll('.inode').length === 3`);
+    assert.equal(await b.eval(`document.querySelector('.inode.k-target .ilab').textContent`), 'leaf');
+    // another tab and back: still there
+    await b.eval(`document.querySelector('nav button[aria-label="Tree"]').click()`); await b.waitFor(`document.querySelector('.tnode')`);
+    await b.click('nav button', 'Relations');
+    await b.waitFor(`document.querySelector('.err-bar') && document.querySelectorAll('.inode').length === 3`);
+    // 🧹 clears it (back to the empty state), and ← goes back to where we came from
+    await realClick(`document.querySelector('.vtools .clear-all')`);
+    await b.waitFor(`document.querySelector('.err-card textarea') && !document.querySelector('.err-bar')`);
+    await realClick(`document.querySelector('.err-example')`);                            // the example builds a trace from a real chain of calls
+    await b.waitFor(`document.querySelector('.err-bar') && document.querySelectorAll('.inode').length >= 3`);
+    await b.waitFor(`document.querySelector('.inode.k-target')`);
+    assert.equal(await b.eval(`document.querySelector('.inode.k-target .ilab').textContent`), 'leaf');
+    await realClick(`document.querySelector('.canvas-tools .back')`);
+    await b.waitFor(`/^Files/.test(document.querySelector('.pageswitch button.on').textContent)`);
+  } finally { await b.emulate([]); }
+});
+
+test('Error page: text that is not a trace, or a trace with none of your files, says so in the box', { skip }, async () => {
+  await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+  await realClick(`[...document.querySelectorAll('.pageswitch button')].find(x => /Error/.test(x.textContent))`);
+  await b.waitFor(`document.querySelector('.err-card textarea')`);
+  const paste = (text: string) => b.eval(`(() => { const t = document.querySelector('.err-card textarea'); t.focus(); const dt = new DataTransfer(); dt.setData('text', ${JSON.stringify(text)}); t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
+  await paste('File "/nowhere/zzz.py", line 1, in x\n  File "/nowhere/yyy.py", line 2, in y');
+  await b.waitFor(`/none of its files are in this project/.test(document.querySelector('.err-hint')?.innerText ?? '')`);
+  assert.equal(await b.eval(`document.querySelectorAll('.inode').length`), 0);
+  await b.eval(`document.querySelector('.err-card textarea').value = ''`);
+  await paste('hello\nthis is just some words');
+  await b.waitFor(`/doesn.t look like a stack trace/.test(document.querySelector('.err-hint')?.innerText ?? '')`);
+});
+
+test('The trail marks a folder stop with a folder icon (files and functions have none)', { skip }, async () => {
+  await fresh(`${fan}/?file=dir:.`, `document.querySelector('.fpanel')`);
+  await b.waitFor(`document.querySelector('.stops .stop')`);
+  assert.match(await b.eval<string>(`document.querySelector('.stops .stop').textContent`), /^📁/);
+  assert.match(await b.eval<string>(`document.querySelector('.stops .stop').title`), /^Folder/);
+  await b.click('.fpanel .fbtn', 'open files');
+  await b.waitFor(`document.querySelectorAll('.stops .stop').length >= 1`);
+  assert.equal(await b.eval(`[...document.querySelectorAll('.stops .stop')].filter(s => !s.querySelector('.stop-dir')).every(s => !/^📁/.test(s.textContent))`), true);
+});
+
+test('Sync latest code reads the project again: a file added after the page loaded shows up (here a reload within the fresh window keeps the earlier reading, to tell the two apart)', { skip }, async () => {
+  process.env.CODEMAP_FRESH_MS = '600000';
+  try {
+  rmSync('test/.tmp-cap/sync', { recursive: true, force: true }); mkdirSync('test/.tmp-cap/sync', { recursive: true });
+  cpSync('test/fixtures/calls', 'test/.tmp-cap/sync', { recursive: true });
+  const { server, port } = await serve('test/.tmp-cap/sync', 0, {}, true); servers.push(server);
+  const url = `http://127.0.0.1:${port}`;
+  const total = () => b.eval<number>(`Number((document.querySelector('.prog .num')?.textContent ?? '').match(/\\/\\s*(\\d+)/)?.[1])`);
+  await fresh(`${url}/`, `document.querySelector('.tnode')`);
+  const before = await total();
+  assert.ok(before > 3, 'the progress pill shows how many code files there are');
+  writeFileSync('test/.tmp-cap/sync/added_later.py', 'def extra():\n    return 1\n');
+  await b.goto(`${url}/`, `document.querySelector('.tnode')`);                           // a plain reload: nothing re-read
+  assert.equal(await total(), before, 'reload within the fresh window keeps the earlier reading');
+  await realClick(`document.querySelector('nav button[title="Sync latest code"]')`);
+  await b.waitFor(`Number((document.querySelector('.prog .num')?.textContent ?? '').match(/\\/\\s*(\\d+)/)?.[1]) === ${before + 1}`);
+  } finally { delete process.env.CODEMAP_FRESH_MS; }
+});
+
+test('The grey hint in the search box rotates through different things to try, and stays put while you use the box', { skip }, async () => {
+  await fresh(`${calls}/`, `document.querySelector('.tnode')`);
+  const hint = () => b.eval<string>(`document.querySelector('.search input').placeholder`);
+  const first = await hint();
+  assert.match(first, /^Press \/ to find a file/);
+  await b.waitFor(`document.querySelector('.search input').placeholder !== ${JSON.stringify(first)}`, 9000);        // it moves on by itself
+  const seen = new Set([first, await hint()]);
+  await realClick(`document.querySelector('.search input')`);                           // a real click: the box gets focus
+  const held = await hint();
+  await b.eval(`new Promise(r => setTimeout(r, 5500))`);
+  assert.equal(await hint(), held, 'does not change while the box has focus');
+  assert.ok([...seen].every(h => /^Press \//.test(h)));
+});
+
+test('Back arrow: sits on the canvas toolbar (a floating arrow on other tabs), goes back through tabs; the browser Back does the same', { skip }, async () => {
+  await fresh(`${prefix}/`, `document.querySelector('.tnode')`);
+  const back = `document.querySelector('button.back')`;
+  const onTab = (name: string) => b.waitFor(`new RegExp(${JSON.stringify(name)}).test(((document.querySelector('nav button.on')?.getAttribute('aria-label') ?? '') + ' ' + (document.querySelector('nav button.on')?.textContent ?? '')))`);
+  assert.equal(await b.eval(`${back} === null`), true, 'no way back at the very first step');
+  assert.equal(await b.eval(`document.querySelector('nav .back-btn') === null`), true, 'and none in the top bar any more');
+  await b.click('nav button', 'Relations'); await onTab('Relations');
+  await b.waitFor(`${back} !== null`);                                                  // on the (empty) canvas page
+  await b.click('nav button', 'API'); await onTab('API');
+  assert.equal(await b.eval(`document.querySelector('main > .floating-back') !== null`), true, 'a floating arrow on the API tab');
+  await b.click('button.back');                                                         // API -> Relations
+  await onTab('Relations');
+  await browserBack();                                                       // the browser's own Back button: Relations -> Tree
+  await onTab('Tree');
+  await b.waitFor(`${back} === null`);                                                  // back at the very first step
+  // opening a file from the tree is a step too: back returns to the tree; on the canvas the arrow is on the toolbar
+  await b.clickSvg('.tnode', 'main.py');
+  await b.waitFor(`document.querySelector('.canvas-tools .back')`);
+  await b.click('.canvas-tools .back');
+  await b.waitFor(`document.querySelector('.tnode') && /Tree/.test(((document.querySelector('nav button.on')?.getAttribute('aria-label') ?? '') + ' ' + (document.querySelector('nav button.on')?.textContent ?? '')))`);
+});
+
+test('Back, then the Relations tab: the canvas you had is still there (boxes are not lost)', { skip }, async () => {
+  await fresh(`${prefix}/`, `document.querySelector('.tnode')`);
+  const nodes = `document.querySelectorAll('.react-flow__node').length`;
+  const pos = () => b.eval<string>(`[...document.querySelectorAll('.react-flow__node')].map(n => n.dataset.id + n.style.transform).join('|')`);
+  await b.clickSvg('.tnode', 'main.py');
+  await b.waitFor(`document.querySelector('.card')`);
+  await b.click('.open-all', 'open all'); await b.waitFor(`${nodes} === 3`);
+  await b.eval(`new Promise(r => setTimeout(r, 1200))`);
+  const before = await pos();
+  await b.click('.canvas-tools .back');                                                 // ← to the Tree (the step before you opened anything)
+  await b.waitFor(`document.querySelector('.tnode')`);
+  await b.click('nav button', 'Relations');                                             // ...and straight back to Relations
+  await b.waitFor(`${nodes} === 3`);                                                    // not "Nothing open yet"
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);
+  assert.equal(await pos(), before, 'same boxes in the same places');
+});
+
+test('Undo: reverses opening (a whole "open all" is one step), closing, clearing and dragging', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.card')`);
+  const nodes = `document.querySelectorAll('.react-flow__node').length`;
+  const undo = `document.querySelector('.canvas-tools .undo')`;
+  assert.equal(await b.eval(`${undo}.disabled`), true, 'a fresh canvas has nothing to undo');
+  await b.click('.open-all', 'open all');
+  await b.waitFor(`${nodes} === 3`);
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);
+  await b.click('.canvas-tools .undo');
+  await b.waitFor(`${nodes} === 1`);                                                   // both opened boxes went in one step
+  assert.equal(await b.eval(`${undo}.disabled`), true, 'and that was the only step');
+
+  await b.click('.open-all', 'open all'); await b.waitFor(`${nodes} === 3`);
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);
+  await b.eval(`document.querySelectorAll('.react-flow__node')[1].querySelector('.open-all.close').click()`);   // close a box
+  await b.waitFor(`${nodes} === 2`);
+  await b.eval(`new Promise(r => setTimeout(r, 400))`);
+  await b.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))`);               // Ctrl+Z
+  await b.waitFor(`${nodes} === 3`);
+
+  await b.eval(`new Promise(r => setTimeout(r, 400))`);
+  await b.click('.clear-all');                                                          // clear everything...
+  await b.waitFor(`${nodes} === 0 && document.querySelector('.msg .undo')`);            // ...the Undo is still reachable
+  await b.click('.msg .undo');
+  await b.waitFor(`${nodes} === 3`);
+
+  // a drag is one step too: undo puts the box back where it was
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);
+  const pos = () => b.eval<string>(`[...document.querySelectorAll('.react-flow__node')].map(n => n.style.transform).join('|')`);
+  const before = await pos();
+  const h = await b.eval<{ x: number; y: number }>(`(() => { const r = document.querySelectorAll('.react-flow__node')[1].querySelector('.card-head').getBoundingClientRect(); return { x: r.x + 120, y: r.y + r.height / 2 }; })()`);
+  await b.drag(h.x, h.y, h.x + 40, h.y + 60);
+  assert.notEqual(await pos(), before, 'the drag moved a box');
+  await b.click('.canvas-tools .undo');
+  await b.waitFor(`[...document.querySelectorAll('.react-flow__node')].map(n => n.style.transform).join('|') === ${JSON.stringify(before)}`);
+});
+
+test('Visualize all opens everything the boxes use and tidies it, as ONE undo step', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.card')`);
+  const nodes = `document.querySelectorAll('.react-flow__node').length`;
+  await b.click('.canvas-tools .visualize');
+  await b.waitFor(`${nodes} === 3`);
+  assert.equal(await b.eval(`document.querySelectorAll('.ask').length`), 0, 'a few files never ask');
+  await b.eval(`new Promise(r => setTimeout(r, 1500))`);                                 // opened, measured, tidied
+  await b.click('.canvas-tools .undo');
+  await b.waitFor(`${nodes} === 1`);
+  assert.equal(await b.eval(`document.querySelector('.canvas-tools .undo').disabled`), true, 'opening and tidying were one step');
+});
+
+test('"open all" turns into a disabled "✓ all open" once everything the box uses is on the canvas', { skip }, async () => {
+  await fresh(`${chain}/?file=file:c1.py`, `document.querySelector('.card')`);
+  const btn = `[...document.querySelectorAll('.react-flow__node')].find(n => n.querySelector('.card-head b').textContent === 'c1.py').querySelector('.card-head .open-all:not(.codebtn-head):not(.close)')`;
+  assert.equal(await b.eval(`${btn}.textContent`), 'open all');
+  await b.eval(`${btn}.click()`);
+  await b.waitFor(`document.querySelectorAll('.react-flow__node').length === 2`);
+  await b.waitFor(`${btn}.textContent === '✓ all open'`);
+  assert.equal(await b.eval(`${btn}.disabled`), true);
+  assert.match(await b.eval<string>(`${btn}.title`), /already open/);
+});
+
+test('Visualize all follows the chain: one click opens what the file uses, what those use, and so on (not one level per click)', { skip }, async () => {
+  await fresh(`${chain}/?file=file:c1.py`, `document.querySelector('.card')`);
+  const names = `[...document.querySelectorAll('.react-flow__node .card-head b')].map(x => x.textContent).sort().join(',')`;
+  await b.click('.canvas-tools .visualize');
+  await b.waitFor(`${names} === 'c1.py,c2.py,c3.py,c4.py'`);
+  await b.eval(`new Promise(r => setTimeout(r, 1500))`);                                 // opened, measured, tidied
+  await b.waitFor(`document.querySelectorAll('.react-flow__edge').length >= 3`);         // c1 > c2 > c3 > c4, all joined
+  await b.click('.canvas-tools .undo');                                                  // still ONE undo step for the whole chain
+  await b.waitFor(`${names} === 'c1.py'`);
+});
+
+test('A big "open all" asks first: the 12 most used, all of them, or cancel', { skip }, async () => {
+  await fresh(`${fan}/?file=file:hub.py`, `document.querySelector('.card')`);
+  const nodes = `document.querySelectorAll('.react-flow__node').length`;
+  const has = (name: string) => `[...document.querySelectorAll('.react-flow__node .card-head b')].some(x => x.textContent === ${JSON.stringify(name)})`;
+  await b.click('.open-all', 'open all');
+  await b.waitFor(`document.querySelector('.ask')`);
+  assert.match(await b.eval<string>(`document.querySelector('.ask').innerText`), /15 new boxes/);
+  assert.equal(await b.eval(nodes), 1, 'nothing opened yet');
+  await b.click('.ask-no');
+  await b.waitFor(`!document.querySelector('.ask')`);
+  assert.equal(await b.eval(nodes), 1, 'cancel opens nothing');
+
+  await b.click('.open-all', 'open all');
+  await b.waitFor(`document.querySelector('.ask')`);
+  await b.click('.ask-top');
+  await b.waitFor(`${nodes} === 13`);                                                    // hub + the 12 most used
+  assert.equal(await b.eval(has('m15.py')), true, 'the most used is in');
+  assert.equal(await b.eval(has('m14.py')), true);
+  assert.equal(await b.eval(has('m13.py')), false, 'one of the least used is left out');
+  assert.equal(await b.eval(`document.querySelectorAll('.ask').length`), 0);
+
+  await b.eval(`new Promise(r => setTimeout(r, 400))`);
+  await b.click('.open-all', 'open all');                                                // 3 files left: opens at once, no question
+  await b.waitFor(`${nodes} === 16`);
+  assert.equal(await b.eval(`document.querySelectorAll('.ask').length`), 0);
+
+  await fresh(`${fan}/?file=file:hub.py`, `document.querySelector('.card')`);
+  await b.click('.canvas-tools .visualize');
+  await b.waitFor(`document.querySelector('.ask')`);
+  await b.click('.ask-all');
+  await b.waitFor(`${nodes} === 16`);
+});
+
+test('Leaving the Relations tab keeps your canvas: boxes, positions, camera and undo come back (also via the ← arrow)', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.card')`);
+  const nodes = `document.querySelectorAll('.react-flow__node').length`;
+  const tab = (name: string) => (name === 'Tree' ? b.click('nav .tab-tree') : b.click('nav button', name));
+  const snapshot = () => b.eval<string>(`JSON.stringify({ pos: [...document.querySelectorAll('.react-flow__node')].map(n => [n.dataset.id, n.style.transform]), vp: document.querySelector('.react-flow__viewport').style.transform, edges: document.querySelectorAll('.react-flow__edge').length })`);
+  await b.click('.open-all', 'open all'); await b.waitFor(`${nodes} === 3`);
+  await b.eval(`new Promise(r => setTimeout(r, 1000))`);
+  const h = await b.eval<{ x: number; y: number }>(`(() => { const r = document.querySelectorAll('.react-flow__node')[1].querySelector('.card-head').getBoundingClientRect(); return { x: r.x + 120, y: r.y + r.height / 2 }; })()`);
+  await b.drag(h.x, h.y, h.x + 60, h.y + 70);                                           // arrange it your own way
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);
+  const before = await snapshot();
+
+  await tab('Tree'); await b.waitFor(`document.querySelector('.tnode')`);
+  await tab('API'); await b.waitFor(`/API/.test(document.querySelector('nav button.on')?.textContent ?? '')`);
+  await tab('Relations'); await b.waitFor(`${nodes} === 3`);                             // not rebuilt from one box
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);
+  assert.equal(await snapshot(), before, 'same boxes, same places, same camera, same arrows');
+  assert.equal(await b.eval(`document.querySelector('.canvas-tools .undo').disabled`), false, 'and your undo steps survived');
+
+  const onTab = (name: string) => b.waitFor(`new RegExp(${JSON.stringify(name)}).test(((document.querySelector('nav button.on')?.getAttribute('aria-label') ?? '') + ' ' + (document.querySelector('nav button.on')?.textContent ?? '')))`);
+  await b.click('button.back'); await onTab('API');                                    // ← : Relations -> API
+  await b.click('button.back'); await onTab('Tree');                                   // ← : API -> Tree
+  await b.click('button.back'); await onTab('Relations');                              // ← : Tree -> your first Relations view
+  await b.waitFor(`${nodes} === 3`);
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);
+  assert.equal(await snapshot(), before, 'going back all the way finds the canvas as you left it');
+
+  // picking a file from the tree is a fresh start (the old canvas is not forced on you)
+  await tab('Tree'); await b.waitFor(`document.querySelector('.tnode')`);
+  await b.clickSvg('.tnode', 'main.py');
+  await b.waitFor(`${nodes} === 1`);
+  assert.equal(await b.eval(`document.querySelector('.canvas-tools .undo').disabled`), true);
 });
 
 test('arrows never sit on top of a box header (their invisible click area is off)', { skip }, async () => {
@@ -234,11 +1217,11 @@ test('Start here: the starting-file button opens that file in Relations and the 
   await b.waitFor(`document.querySelector('.card')`);
   assert.match(await activeTab(), /Relations/);
   assert.match(await b.eval<string>(`document.querySelector('.card .card-head b').textContent`), /main\.go/);
-  await b.click('nav button', 'Tree');
+  await b.click('nav .tab-tree');
   assert.equal(await b.eval(`!!document.querySelector('.start')`), false, 'stays closed once you have used it');
 });
 
-test('Start here: "Explore on my own" is remembered for the project, and 🏠 Start brings it back', { skip }, async () => {
+test('Start here: "Explore on my own" is remembered for the project, and 🏠 Home brings it back', { skip }, async () => {
   await fresh(`${api}/`, `document.querySelector('.start')`);
   await b.click('.start-own');
   await b.waitFor(`!document.querySelector('.start')`);
@@ -304,10 +1287,10 @@ test('Code drawer: closes with Esc or ✕; "Show the whole file" widens it and m
   await b.click('.drawer .start-x'); await b.waitFor(`!document.querySelector('.drawer')`);
 });
 
-test('Code drawer: "What\'s inside" rows open the code of a class with its whole body', { skip }, async () => {
+test('Code drawer: "Defined here" rows open the code of a class with its whole body', { skip }, async () => {
   await fresh(`${methods}/?file=file:ts/lib.ts`, `document.querySelector('.card')`);
-  await b.click('.filters > button'); await b.click('.opt', "What's inside");
-  await b.click('.toggle', "What's inside");
+  await b.click('.filters > button'); await b.click('.opt', "Defined here");
+  await b.click('.toggle', "Defined here");
   await b.waitFor(`document.querySelector('.card .row.def')`);
   assert.equal(await clickCode('Widget', '.card .row.def'), true);                                           // first match: the class itself
   await b.waitFor(`document.querySelector('.drawer .code .src')`);
@@ -333,7 +1316,7 @@ test('Code drawer: a file that cannot be read gives a kind message, not a blank 
   await b.eval(`const f = window.fetch; window.fetch = (u, ...r) => String(u).startsWith('/source') ? Promise.resolve(new Response(JSON.stringify({ error: 'not a code file of this project' }), { status: 404 })) : f(u, ...r)`);
   await clickCode('helper');
   await b.waitFor(`document.querySelector('.drawer .code-problem')`);
-  assert.match(await b.eval<string>(`document.querySelector('.drawer .code-problem').innerText`), /Couldn't read this file[\s\S]*↻/);
+  assert.match(await b.eval<string>(`document.querySelector('.drawer .code-problem').innerText`), /Couldn't read this file[\s\S]*Sync latest code/);
 });
 
 
@@ -356,7 +1339,7 @@ test('Trail: records the path you click through, and "open all" is not a step', 
   assert.match(await b.eval<string>(`document.querySelector('.trail .stop.cur').textContent`), /items\.py/);
 });
 
-test('Trail: back and forward (buttons and Alt+arrows) move between stops and mark that box', { skip }, async () => {
+test('Trail: back and forward (buttons and Alt+Shift+arrows) move between stops and mark that box', { skip }, async () => {
   await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.trail .stop')`);
   await clickRow('items'); await b.waitFor(`document.querySelectorAll('.trail .stop').length === 2`);
   const cur = `document.querySelector('.trail .stop.cur').textContent`;
@@ -367,9 +1350,9 @@ test('Trail: back and forward (buttons and Alt+arrows) move between stops and ma
   assert.equal(await b.eval(`document.querySelectorAll('.trail .tool.tiny')[0].disabled`), true, 'nothing before the first stop');
   await b.click('.trail .tool.tiny', '›');
   await b.waitFor(`/items\.py/.test(${cur})`);
-  await b.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true }))`);
+  await b.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, shiftKey: true }))`);
   await b.waitFor(`/main\.py/.test(${cur})`);
-  await b.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true }))`);
+  await b.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, shiftKey: true }))`);
   await b.waitFor(`/items\.py/.test(${cur})`);
 });
 
@@ -407,7 +1390,7 @@ test('Progress: explored files and folders get rings in the tree', { skip }, asy
   await fresh(`${ov}/?file=file:js/app.js`, `document.querySelector('.card')`);
   await b.click('.open-all', 'open all');                                                // opens other.js and util.js too: 3 of the 4 files in js/
   await b.waitFor(`${pill}.includes('3 / 7')`);
-  await b.click('nav button', 'Tree');
+  await b.click('nav .tab-tree');
   await b.waitFor(`document.querySelectorAll('.tnode.explored').length === 3`);
   assert.equal(await b.eval(`[...document.querySelectorAll('.tnode .ring title')].some(t => t.textContent === '3 of 4 files explored')`), true, 'the js folder shows a ring: 3 of its 4 files');
   assert.equal(await b.eval(`[...document.querySelectorAll('.tnode .ring title')].some(t => t.textContent === '3 of 7 files explored')`), true, 'and the whole project: 3 of 7');
@@ -421,7 +1404,7 @@ test('Progress: finishing a folder celebrates once (toast + gold ring); start ov
   await search('third.js');                                                              // the last file of js/
   await b.waitFor(`document.querySelector('.toast')`);
   assert.match(await b.eval<string>(`document.querySelector('.toast').innerText`), /explored every file in js\//);
-  await b.click('nav button', 'Tree');
+  await b.click('nav .tab-tree');
   await b.waitFor(`document.querySelector('.tnode .ring.full')`);
   await sleep(500);
   await b.goto(`${ov}/?file=file:js/util.js`, `document.querySelector('.card')`);       // revisit: already celebrated
@@ -496,16 +1479,17 @@ test('Boxes show only the top 4 rows; "+ show N more" and "show fewer" toggle th
   await b.waitFor(`document.querySelectorAll('.card .grp-rows .row').length === 4`);
 });
 
-test('Built-in libraries are one collapsible group that opens underneath and folds back', { skip }, async () => {
+test('Built-in libraries join the Packages list (once ticked), tagged "built-in", never in the main list', { skip }, async () => {
   await fresh(`${many}/?file=file:a.py`, `document.querySelector('.card .row.flatrow')`);
-  const std = `document.querySelectorAll('.card .stdgrp .grp-rows .row').length`;
-  assert.match(await b.eval<string>(`document.querySelector('.card .stdgrp .grp-head').innerText`), /Built-in libraries\s*2/);
-  assert.equal(await b.eval(std), 0, 'folded by default');
-  await b.click('.card .stdgrp .grp-head');
-  await b.waitFor(`${std} === 2`);
-  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.card .stdgrp .grp-rows .name')].map(x => x.textContent).sort()`), ['os', 'sys']);
-  await b.click('.card .stdgrp .grp-head');
-  await b.waitFor(`${std} === 0`);                                                   // and back again
+  assert.equal(await b.eval(`document.querySelectorAll('.card .pkgs').length`), 0, 'hidden until the option is ticked');
+  await b.click('.filters > button'); await b.click('.opt', 'Built-in libraries');
+  await b.waitFor(`document.querySelector('.card .pkgs .grp-head')`);
+  assert.match(await b.eval<string>(`document.querySelector('.card .pkgs .grp-head').innerText`), /Packages\s*2/);
+  assert.equal(await b.eval(`document.querySelectorAll('.card .pkgs .grp-rows .row').length`), 0, 'folded by default');
+  await b.click('.card .pkgs .grp-head');
+  await b.waitFor(`document.querySelectorAll('.card .pkgs .grp-rows .row').length === 2`);
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.card .pkgs .grp-rows .name')].map(x => x.textContent).sort()`), ['os', 'sys']);
+  assert.equal(await b.eval(`document.querySelectorAll('.card .pkgs .tag.k-lib').length`), 2, 'both marked built-in');
   assert.equal(await b.eval(`${rowNames}.length`), 4, 'built-ins never mix into the main list');
 });
 
@@ -587,9 +1571,9 @@ test('The toolbar and trail fold away behind a small chevron, remembered, and th
 test('The project name is not next to the logo any more: it is in the tab title and the progress pill', { skip }, async () => {
   await fresh(`${api}/`, `document.querySelector('.prog')`);
   assert.equal(await b.eval(`!!document.querySelector('header .root')`), false);
-  assert.match(await b.eval<string>(`document.title`), /codemap · api/);
+  assert.match(await b.eval<string>(`document.title`), /CodeMap · api/);
   assert.equal(await b.eval(`document.querySelector('.prog .pname').textContent`), 'api');
-  assert.match(await b.eval<string>(`document.querySelector('.prog').title`), /files read/);
+  assert.match(await b.eval<string>(`document.querySelector('.prog').title`), /^You've opened \d+ out of \d+ files$/, 'the hover text is short');
 });
 
 
@@ -647,8 +1631,8 @@ test('Tidy up, Clear all and colours are emoji buttons whose tooltips say what t
   await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.canvas-bar .tidy')`);
   const info = (sel: string) => b.eval<{ text: string; title: string; label: string }>(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return { text: e.textContent.trim(), title: e.title, label: e.getAttribute('aria-label') }; })()`);
   const tidy = await info('.tidy'), clear = await info('.clear-all');
-  assert.equal(tidy.text, '✨'); assert.match(tidy.title, /^Tidy up: .*arrows/); assert.equal(tidy.label, 'Tidy up');
-  assert.equal(clear.text, '🧹'); assert.match(clear.title, /^Clear all: /); assert.equal(clear.label, 'Clear all');
+  assert.equal(tidy.text, '✨'); assert.equal(tidy.title, 'Tidy up'); assert.equal(tidy.label, 'Tidy up');
+  assert.equal(clear.text, '🧹'); assert.equal(clear.title, 'Clear all'); assert.equal(clear.label, 'Clear all');
   // colours: the tooltip describes the current mode and what a click does, and follows the state
   assert.equal((await info('.colour-btn')).text, '🎨');
   assert.match((await info('.colour-btn')).title, /one colour for each kind of file[\s\S]*Click for a different colour for every file/);

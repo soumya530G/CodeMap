@@ -3,10 +3,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { analyze } from './analyzer/analyze.js';
 import { openBrowser, serveWithFallback } from './launch.js';
-import { blastRadius, buildIndex, describe, find, pathBetween, whoUses, type QueryIndex } from './shared/query.js';
+import { blastRadius, buildIndex, deadCode, missingCount, missingThings, describe, find, pathBetween, whoUses, type QueryIndex } from './shared/query.js';
 import type { GNode } from './analyzer/types.js';
 
-const USAGE = `codemap: explore how a codebase fits together, in your browser.
+const USAGE = `CodeMap: explore how a codebase fits together, in your browser.
 
 usage:
   codemap [dir]                 open the visualizer for dir (default: the current folder)
@@ -16,6 +16,8 @@ questions (answers from the code itself; add --json for scripts and AI agents):
   codemap who-uses <thing>      who references it (functions, files), with lines
   codemap blast <thing>         if you change it, what breaks: callers of callers, files, endpoints
   codemap path <a> <b>          how a reaches b (shortest chain of calls / imports)
+  codemap missing               things used but not there: imports of names or files that do not exist, calls to methods the class does not have
+  codemap dead                  what nothing seems to use: files, functions/classes, endpoints (no <thing> needed)
     <thing> is a symbol name, a file path or name, path#name, or an endpoint like "GET /users".
     Use --dir <folder> for another project (default: the current folder) and --depth <n> to limit blast.
 
@@ -57,7 +59,7 @@ const opts = {
   maxFileKB: one('--max-file-kb') ? Number(one('--max-file-kb')) : undefined,
 };
 
-const QUESTIONS = new Set(['who-uses', 'blast', 'path']);
+const QUESTIONS = new Set(['who-uses', 'blast', 'path', 'dead', 'missing']);
 if (QUESTIONS.has(positional[0] ?? '')) {
   await runQuestion(positional[0], positional.slice(1));
 } else if (analyzeMode) {
@@ -79,7 +81,7 @@ if (QUESTIONS.has(positional[0] ?? '')) {
     // an explicit port is respected exactly; the default quietly moves on if 4173 is busy
     const { port } = portArg === undefined ? await serveWithFallback(dir, wanted, opts) : await serveWithFallback(dir, wanted, opts, true, 1);
     const url = `http://localhost:${port}`;
-    console.log(`codemap → ${url}   (reading ${resolve(dir)})\nPress Ctrl+C to stop.`);
+    console.log(`CodeMap → ${url}   (reading ${resolve(dir)})\nPress Ctrl+C to stop.`);
     if (!switches.has('--no-open') && !process.env.CODEMAP_NO_OPEN) openBrowser(url);
   } catch (e) { console.error(`error: ${(e as Error).message}`); process.exit(1); }
 }
@@ -88,8 +90,8 @@ if (QUESTIONS.has(positional[0] ?? '')) {
 
 async function runQuestion(cmd: string, things: string[]): Promise<never> {
   const json = switches.has('--json');
-  const need = cmd === 'path' ? 2 : 1;
-  if (things.length !== need) { console.error(`error: ${cmd} needs ${need === 2 ? 'two things (from and to)' : 'one thing'}\n\n${USAGE}`); process.exit(1); }
+  const need = cmd === 'path' ? 2 : cmd === 'dead' || cmd === 'missing' ? 0 : 1;
+  if (things.length !== need) { console.error(`error: ${cmd} needs ${need === 2 ? 'two things (from and to)' : need === 0 ? 'no extra words' : 'one thing'}\n\n${USAGE}`); process.exit(1); }
   const depthArg = one('--depth');
   const depth = depthArg === undefined ? 10 : Number(depthArg);
   if (!Number.isInteger(depth) || depth < 1) { console.error(`error: "${depthArg}" is not a valid depth`); process.exit(1); }
@@ -108,17 +110,44 @@ async function runQuestion(cmd: string, things: string[]): Promise<never> {
   const tag = (c: string) => (c === 'heuristic' ? '  [best guess]' : '');
   const ref = (n: GNode) => ({ id: n.id, name: n.name, kind: n.symKind ?? n.kind, path: n.path, line: n.line });
 
-  if (cmd === 'who-uses') {
+  if (cmd === 'missing') {
+    const m = missingThings(ix);
+    if (json) console.log(JSON.stringify(m, null, 2));
+    else {
+      const dym = (s?: string) => (s ? ` Did you mean ${s}?` : '');
+      const out = ['Things that are used but are not there:'];
+      out.push(`\n  An import of a name its file does not define (${m.names.length}):`, ...m.names.map(x => `    ${x.path}:${x.line}  imports ${x.name} from ${x.spec}, but ${x.target ?? 'that package'} never mentions it.${dym(x.suggest)}`));
+      out.push(`\n  An import of a file that does not exist (${m.files.length}):`, ...m.files.map(x => `    ${x.path}:${x.line}  imports ${x.spec}`));
+      out.push(`\n  A call to a method the class does not have (${m.methods.length}):`, ...m.methods.map(x => `    ${x.path}:${x.line}  ${x.owner} has no method ${x.name}.${dym(x.suggest)}`));
+      out.push(`\n  A call to something a project package does not have (${m.members.length}), Go:`, ...m.members.map(x => `    ${x.path}:${x.line}  package ${x.owner} has no ${x.name}.${dym(x.suggest)}`));
+      out.push('\n(Only what CodeMap can prove is listed: a name or method counts only when it appears nowhere in the files it should come from, and classes that inherit from outside the project are skipped. A generated file that is not committed, or a path alias from a config file, can still show up: check before you fix.)');
+      console.log(out.join('\n'));
+    }
+    process.exit(missingCount(m) ? 3 : 0);               // like a linter: non-zero when it found something, so CI can use it
+  }
+  if (cmd === 'dead') {
+    const d = deadCode(ix);
+    if (json) console.log(JSON.stringify(d, null, 2));
+    else {
+      const at = (x: { path?: string; line?: number }) => (x.path ?? '') + (x.line ? ':' + x.line : '');
+      const out = [`Nothing seems to use these (tests and entry points like main/index are left out: ${d.skipped.tests} test files, ${d.skipped.entryFiles} entry files):`];
+      out.push(`\n  Files nothing imports (${d.files.length}):`, ...d.files.map(x => `    ${at(x)}`));
+      out.push(`\n  Functions, classes and types nothing references (${d.symbols.length}):`, ...d.symbols.map(x => `    ${x.name.padEnd(28)} ${x.kind.padEnd(10)} ${at(x)}`));
+      out.push(`\n  Endpoints no file in this project calls (${d.endpoints.length}):`, ...d.endpoints.map(x => `    ${x.name}`));
+      out.push('\n(CodeMap sees direct references only. Dynamic use, reflection, interfaces, and callers outside this project stay invisible, so treat this as a list to check, not to delete.)');
+      console.log(out.join('\n'));
+    }
+  } else if (cmd === 'who-uses') {
     const t = pick(things[0]);
     const users = whoUses(ix, t.id);
     if (json) console.log(JSON.stringify({ target: ref(t), users }, null, 2));
-    else if (!users.length) console.log(`Nothing references ${describe(t)}.\n(codemap sees direct references only; dynamic use, reflection and calls through interfaces are invisible to it.)`);
+    else if (!users.length) console.log(`Nothing references ${describe(t)}.\n(CodeMap sees direct references only; dynamic use, reflection and calls through interfaces are invisible to it.)`);
     else console.log(`${describe(t)} is used in ${users.length} place${users.length === 1 ? '' : 's'}:\n${users.map(u => `  ${u.name.padEnd(28)} ${(u.path ?? '') + (u.line ? ':' + u.line : '')}${u.kind === 'imports' ? '  (imports the file)' : ''}${tag(u.confidence)}`).join('\n')}`);
   } else if (cmd === 'blast') {
     const t = pick(things[0]);
     const b = blastRadius(ix, t.id, depth);
     if (json) console.log(JSON.stringify({ ...b, target: ref(t) }, null, 2));
-    else if (!b.layers.length) console.log(`If you change ${describe(t)}: nothing else depends on it (as far as codemap can see).`);
+    else if (!b.layers.length) console.log(`If you change ${describe(t)}: nothing else depends on it (as far as CodeMap can see).`);
     else {
       const out = [`If you change ${describe(t)}, this is what depends on it:`];
       for (const [i, layer] of b.layers.entries())

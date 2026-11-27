@@ -1,5 +1,5 @@
 import type { SyntaxNode } from '../parser.js';
-import type { FileFacts, RawDef } from '../types.js';
+import type { FileFacts, RawDef, RawSelfCall } from '../types.js';
 import { collectSelfRefs, collectUsage } from './usage.js';
 import { InstanceCollector, collectMembers } from './members.js';
 
@@ -132,5 +132,44 @@ export function extractJs(root: SyntaxNode, withMembers = true): FileFacts {
   f.selfRefs = collectSelfRefs(root, new Set(f.defs.map(d => d.name).filter(n => !n.includes('.'))), importRanges,
     ['identifier', 'type_identifier', 'shorthand_property_identifier'], () => false,
     id => !!id.parent && DECL_PARENTS.has(id.parent.type) && id.parent.childForFieldName('name')?.id === id.id);   // `function foo` / `const foo =`: the definition itself
+  collectJsSelfCalls(root, f);
   return f;
+}
+
+/** `this.m()` inside a class, `super.m()`, and `ClassName.m()` for classes of this file. */
+function collectJsSelfCalls(root: SyntaxNode, f: FileFacts) {
+  const classes = root.descendantsOfType(['class_declaration', 'abstract_class_declaration']);
+  const names = new Set(classes.map(c => c.childForFieldName('name')?.text).filter((x): x is string => !!x));
+  if (!names.size) return;
+  const calls: RawSelfCall[] = [], seen = new Set<string>(), bases: Record<string, string[]> = {};
+  const isCall = (m: SyntaxNode) => m.parent?.type === 'call_expression' && m.parent.childForFieldName('function')?.id === m.id;
+  const add = (cls: string, member: string, line: number, sup?: boolean, call?: boolean) => {
+    const k = `${cls}\u0000${member}\u0000${line}\u0000${sup ? 1 : 0}\u0000${call ? 1 : 0}`;
+    if (!seen.has(k)) { seen.add(k); calls.push({ cls, member, line, ...(sup ? { super: true } : {}), ...(call ? { call: true } : {}) }); }
+  };
+  const isClass = (n: SyntaxNode) => n.type === 'class_declaration' || n.type === 'abstract_class_declaration' || n.type === 'class';
+  const nearestClass = (n: SyntaxNode) => { for (let p = n.parent; p; p = p.parent) if (isClass(p)) return p; };
+  for (const c of classes) {
+    const cname = c.childForFieldName('name')?.text;
+    if (!cname) continue;
+    const heritage = c.namedChildren.find(x => x.type === 'class_heritage');
+    const ext = heritage?.namedChildren.find(x => x.type === 'extends_clause') ?? heritage;
+    // every base counts, also `React.Component` and `mixin(Base)`: one we cannot follow into the project means a library may add members
+    const bs = (ext?.namedChildren ?? []).filter(x => x.type !== 'type_arguments' && x.type !== 'comment').map(x => x.text);
+    if (c.namedChildren.some(x => x.type === 'decorator')) bs.push('@decorated');
+    if (bs.length) bases[cname] = bs;
+    for (const m of c.childForFieldName('body')?.descendantsOfType('member_expression') ?? []) {
+      if (nearestClass(m)?.id !== c.id) continue;                                        // a class inside this one has its own `this`
+      const obj = m.childForFieldName('object'), prop = m.childForFieldName('property');
+      if (!prop) continue;
+      if (obj?.type === 'this') add(cname, prop.text, m.startPosition.row + 1, false, isCall(m));
+      else if (obj?.type === 'super') add(cname, prop.text, m.startPosition.row + 1, true, isCall(m));
+    }
+  }
+  for (const m of root.descendantsOfType('member_expression')) {                  // Widget.make(): a class of this file, named
+    const obj = m.childForFieldName('object'), prop = m.childForFieldName('property');
+    if (obj?.type === 'identifier' && names.has(obj.text) && prop) add(obj.text, prop.text, m.startPosition.row + 1, false, isCall(m));
+  }
+  if (calls.length) f.selfCalls = calls;
+  if (Object.keys(bases).length) f.classBases = bases;
 }

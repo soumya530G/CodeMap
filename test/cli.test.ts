@@ -132,3 +132,20 @@ test('questions: ambiguity exits 2 with the candidates, unknown names exit 1, ba
   assert.equal((await ask(['blast', 'leaf', '--depth', '0'])).code, 1);
   assert.match((await ask(['blast', 'leaf', '--depth', '1'])).out, /stopped after 1 steps/);
 });
+
+test('`codemap missing` lists imports that cannot work and exits 3 (like a linter, so CI can use it); 0 when there are none', async () => {
+  const bad = await run(['missing', '--dir', 'test/fixtures/missing']);
+  assert.equal(bad.code, 3, bad.err);
+  assert.match(bad.out, /app\.py:2\s+imports ghost from lib, but lib\.py never mentions it/);
+  assert.match(bad.out, /app\.ts:2\s+imports \.\/nofile/);
+  assert.match(bad.out, /shapes\.py:15\s+Circle has no method aera\. Did you mean area\?/);
+  assert.match(bad.out, /go\/main\.go:8\s+package util has no Reall\. Did you mean Real\?/);
+  const json = JSON.parse((await run(['missing', '--dir', 'test/fixtures/missing', '--json'])).out);
+  assert.deepEqual(json.names.map((x: { name: string }) => x.name).sort(), ['ghost', 'ghost', 'nosuch']);
+  assert.equal(json.files.length, 2);
+  assert.equal(json.methods.length, 3);
+  assert.equal(json.members.length, 1);
+  const good = await run(['missing', '--dir', 'test/fixtures/calls']);
+  assert.equal(good.code, 0, good.out);
+  assert.match(good.out, /\(0\)[\s\S]*\(0\)[\s\S]*\(0\)[\s\S]*\(0\)/);
+});

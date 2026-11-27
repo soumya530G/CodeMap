@@ -4,6 +4,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { request } from 'node:http';
 import { join, resolve } from 'node:path';
 import { serve } from '../src/serve.js';
+import { sanitize } from '../src/state.js';
 
 const HOME = resolve('test/.tmp-home');
 const ROOT = resolve('test/.tmp-state');
@@ -108,4 +109,13 @@ test('a web page on another site cannot write your state', async () => {
     assert.equal(await send({}), 200, 'no Origin (curl, scripts) is fine');
     assert.equal(await send({ Host: 'evil.example.com' }), 403, 'and the Host guard still applies');
   } finally { s.server.close(); }
+});
+
+test('sanitize keeps every filter option the viewer has (a missing one would silently not be remembered) and the filters version', () => {
+  const all = ['showStd', 'showExternal', 'showSamePkg', 'showInside', 'showUsedBy', 'showSource', 'showDebug', 'showLines', 'groupByFile', 'showUnmatched', 'showExternalApi'];
+  const r = sanitize({ project: { filters: { ...Object.fromEntries(all.map(k => [k, true])), v: 2 } } });
+  assert.ok(typeof r !== 'string', String(r));
+  assert.deepEqual(Object.keys((r as { project: { filters: object } }).project.filters).sort(), [...all, 'v'].sort());
+  assert.match(String(sanitize({ project: { filters: { v: 'two' } } })), /filters\.v/);
+  assert.match(String(sanitize({ project: { filters: { v: 1.5 } } })), /filters\.v/);
 });

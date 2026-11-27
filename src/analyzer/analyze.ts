@@ -1,9 +1,10 @@
 import { posix } from 'node:path';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { resolve as absPath, basename } from 'node:path';
 import { walk, langOf, readText } from './walk.js';
 import { getParser } from './parser.js';
 import { makeResolver } from './resolve.js';
+import { similarName } from '../shared/similar.js';
 import { extractJs } from './langs/js.js';
 import { extractPy } from './langs/py.js';
 import { extractGo } from './langs/go.js';
@@ -86,10 +87,14 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
   const addEdge = (e: GEdge, line?: number) => {
     const key = `${e.kind}|${e.from}|${e.to}`;
     const cur = edges.get(key);
-    if (!cur) { edges.set(key, { ...e, names: e.names ? [...new Set(e.names)] : undefined, lines: line ? [line] : [] }); return; }
+    if (!cur) { edges.set(key, { ...e, names: e.names ? [...new Set(e.names)] : undefined, lines: line ? [line] : [], ...(e.confidence === 'heuristic' && line ? { guessLines: [line] } : {}) }); return; }
     if (e.names) cur.names = [...new Set([...(cur.names ?? []), ...e.names])];
     if (line && !cur.lines!.includes(line)) cur.lines!.push(line);
-    if (e.confidence === 'heuristic') cur.confidence = 'heuristic';
+    if (e.confidence === 'heuristic') { cur.confidence = 'heuristic'; if (line && !cur.guessLines?.includes(line)) (cur.guessLines ??= []).push(line); }
+    else if (line && cur.guessLines?.includes(line)) {                          // a sure reading of a line that was only a guess before: the sure one wins
+      cur.guessLines = cur.guessLines.filter(l => l !== line);
+      if (!cur.guessLines.length) { delete cur.guessLines; cur.confidence = 'exact'; }
+    }
   };
 
   // ---- tree ----------------------------------------------------------------------------------
@@ -110,7 +115,7 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
       if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.maxBytes === maxBytes) { loc = hit.loc; fx = hit.facts; cacheHits++; }
       else {
         const text = readText(root, f, maxBytes);
-        if (text !== undefined) { loc = text.split('\n').length; fx = await extract(lang, text, !isTestFile(f)); parsed++; }
+        if (text !== undefined) { loc = text.split('\n').length; fx = await extract(lang, text, !isTestFile(f)); parsed++; if (parsed % 25 === 0) await new Promise(r => setImmediate(r)); }   // (let the server answer other requests during a long first read)
         merged.cache?.set(f, { size: st.size, mtimeMs: st.mtimeMs, maxBytes, loc, facts: fx });
       }
       if (!fx) tooBig++;
@@ -158,20 +163,80 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
     return m;
   };
 
+  /**
+   * Is `name`, imported from the project file `target`, really not there? Conservative on purpose: the name must not be defined or
+   * re-exported (findDef said so), must not be a submodule of the package, and must not appear AT ALL as a word in the target's
+   * text (so assignments the extractor does not record, `exports.x =`, names from `import *` and the like are never flagged).
+   */
+  const textCache = new Map<string, string | undefined>();
+  const wordRe = (w: string) => new RegExp(`(^|[^\\w$])${w.replace(/\$/g, '\\$')}([^\\w$]|$)`);
+  /** Something called `stem` (any extension, or a folder) sits in `dir` on disk, even if CodeMap does not read that kind of file (.so, .pyd, .d.mts, .node...). */
+  const dirEntries = new Map<string, string[]>();
+  const onDisk = (dir: string, stem: string): boolean => {
+    let es = dirEntries.get(dir);
+    if (!es) { try { es = readdirSync(`${root}/${dir === '.' ? '' : dir}`); } catch { es = []; } dirEntries.set(dir, es); }
+    return es.some(e => e === stem || e.startsWith(`${stem}.`));
+  };
+  /** Where a relative import points (as `dir` + `stem`), for Python (`..pkg.mod`) and JS (`./a/b.js`). */
+  const relTarget = (file: string, spec: string, lang: Lang): { dir: string; stem: string } | undefined => {
+    if (!spec.startsWith('.')) return;
+    if (lang === 'python') {
+      const dots = /^\.+/.exec(spec)![0].length;
+      let dir = posix.dirname(file);
+      for (let k = 1; k < dots; k++) dir = posix.dirname(dir);
+      const parts = spec.slice(dots).split('.').filter(Boolean);
+      if (!parts.length) return { dir, stem: '' };
+      return { dir: posix.join(dir, ...parts.slice(0, -1)), stem: parts[parts.length - 1] };
+    }
+    const joined = posix.join(posix.dirname(file), spec);
+    return { dir: posix.dirname(joined), stem: posix.basename(joined).replace(/\.(m|c)?[jt]sx?$/, '') };
+  };
+  /** The file in which `name` is really looked up, if it is provably not there; otherwise undefined. */
+  const provablyMissing = (target: string, name: string, resolved: string[], importNames: string[], importer: string, spec: string): string | undefined => {
+    if (!spec.startsWith('.') && importer.startsWith(`${posix.dirname(target)}/`)) return;                      // `from numpy import x` inside a folder that is itself called numpy: we most likely mixed up the package with the library
+    if (name === '*' || name === 'default' || !/^[A-Za-z_$][\w$]*$/.test(name) || /^__.*__$/.test(name)) return;      // (__doc__, __file__... exist on every module)
+    /** The module a file is: pkg/mod.py is `mod`, pkg/sub/__init__.py is `sub`; with the file where its own names live (its package's __init__). */
+    const moduleOf = (p: string) => {
+      const isInit = posix.basename(p, posix.extname(p)) === '__init__';
+      const dir = posix.dirname(p);
+      return isInit ? { name: posix.basename(dir), parent: posix.join(posix.dirname(dir), '__init__.py') } : { name: posix.basename(p, posix.extname(p)), parent: posix.join(dir, '__init__.py') };
+    };
+    if (resolved.some(r => moduleOf(r).name === name)) return;                                          // it is a module, not a name
+    let where = target;
+    // `from pkg import sub, thing`: sub is in the list because it is a module, but `thing` is looked up in the package itself
+    const me = moduleOf(target);
+    if (langOf(target) === 'python' && importNames.includes(me.name) && me.name !== name) {
+      where = me.parent;
+      if (!files.includes(where)) return;
+    }
+    if (/\.d\.ts$/.test(where) || !langOf(where)) return;
+    const dir = posix.dirname(where);
+    if (files.some(x => x === `${dir}/${name}.py` || x === `${dir}/${name}/__init__.py`) || onDisk(dir, name)) return;   // a submodule of this package (maybe a compiled one)
+    if (!textCache.has(where)) textCache.set(where, readText(root, where, maxBytes));
+    const text = textCache.get(where);
+    if (text === undefined) return;                                                                     // too big to read: cannot say
+    if (wordRe(name).test(text)) return;
+    if (/\bimport\s+\*|\bexport\s+\*|__getattr__|\bglobals\(\)|\bsys\.modules\b|import_module|__import__|\bsetattr\(|__all__\s*(\.|\+=)/.test(text)) return;   // names can come from anywhere
+    return where;
+  };
+
   for (const [f, fx] of facts) {
     const lang = langOf(f)!;
     const from = fileId(f);
     const dbgImports: RawDebug['imports'] = [];
+    const goMissing: NonNullable<RawDebug['missingRefs']> = [];
     const usesByAlias = new Map<string, FileFacts['uses']>();                     // group once instead of filtering per import
     for (const u of fx.uses) (usesByAlias.get(u.alias) ?? usesByAlias.set(u.alias, []).get(u.alias)!).push(u);
 
     for (const imp of fx.imports) {
       const r = resolver.resolve(f, lang, imp.spec, imp.names);
-      dbgImports.push({
+      const dbg: RawDebug['imports'][number] = {
         spec: imp.spec, names: imp.names, line: imp.line, usage: imp.usage, resolved: r.files, dir: r.dir,
         external: r.external?.name, stdlib: r.external?.stdlib,
-        unresolved: !r.files.length && r.dir === undefined && !r.external || undefined,
-      });
+        unresolved: !r.files.length && r.dir === undefined && !r.external && !(() => { const rt = relTarget(f, imp.spec, lang); return rt ? (rt.stem ? onDisk(rt.dir, rt.stem) : imp.names.some(n => n !== '*' && onDisk(rt.dir, n))) : false; })() || undefined,
+        ...(imp.guarded ? { guarded: true } : {}),
+      };
+      dbgImports.push(dbg);
 
       if (lang === 'go') {
         // Go imports a package; link to the files that define the names actually used (alias.Name).
@@ -181,7 +246,18 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
         let linked = false;
         for (const u of mine) {
           const t = defs.get(u.name);                       // O(1): which file of the package defines it
-          if (!t) continue;
+          if (!t) {
+            // pkg.Name where the package is ours and Name is nowhere in it (not declared, not even mentioned): provably not there
+            if (r.files.length && imp.alias !== '.' && imp.alias !== '_' && !fx.goLocal?.includes(pkgName ?? '') && !goMissing.some(m => m.name === u.name && m.line === u.line)
+                && !r.files.some(pf => facts.get(pf)?.pkg === 'main')) {            // (a `package main` cannot normally be imported: the few tests that do it use tricks)
+              const re = wordRe(u.name);
+              const dirFiles = (r.dir !== undefined ? (filesByDir.get(r.dir) ?? []).filter(x => langOf(x) === 'go') : []).concat(r.files);   // every .go file of the folder, tests included
+              const texts = [...new Set(dirFiles)].map(pf => { if (!textCache.has(pf)) textCache.set(pf, readText(root, pf, maxBytes)); return textCache.get(pf); });
+              if (texts.every(x => x !== undefined && !re.test(x)))
+                goMissing.push({ kind: 'package', name: u.name, owner: pkgName ?? imp.spec, line: u.line, in: r.dir ?? imp.spec, suggest: similarName(u.name, defs.keys()) });
+            }
+            continue;
+          }
           addEdge({ from, to: fileId(t), kind: 'imports', confidence: 'exact', names: [u.name] }, imp.line);
           addEdge({ from, to: symId(t, u.name), kind: 'uses', confidence: 'exact', names: [u.name] }, u.line);
           linked = true;
@@ -193,6 +269,7 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
           for (const n of imp.names) {
             if (n === '*' || n === 'default') continue;
             const hit = findDef(t, n);
+            if (!hit && !imp.kind && !imp.guarded && !/\.d\.[mc]?ts$/.test(f)) { const where = provablyMissing(t, n, r.files, imp.names, f, imp.spec); if (where && !dbg.missing?.some(m => m.name === n)) (dbg.missing ??= []).push({ name: n, in: where, suggest: similarName(n, (facts.get(where)?.defs ?? []).map(d => d.name).filter(x => !x.includes('.'))) }); }   // "imported, but it is not there"
             // usage sites when we have them (JS/Python), otherwise the import line
             if (hit) for (const l of imp.usage?.[n] ?? [imp.line])
               addEdge({ from, to: hit.id, kind: 'uses', confidence: hit.heuristic ? 'heuristic' : 'exact', names: [n] }, l);
@@ -207,7 +284,7 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
       }
     }
     const fnode = nodes.get(from)!;
-    fnode.raw = { imports: dbgImports, routes: [], calls: fx.calls ?? [], mounts: [] };
+    fnode.raw = { imports: dbgImports, routes: [], calls: fx.calls ?? [], mounts: [], ...(goMissing.length ? { missingRefs: goMissing } : {}) };
   }
 
   // ---- member / method calls ------------------------------------------------------------------
@@ -284,6 +361,116 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
     for (const [name, lines] of Object.entries(fx.selfRefs ?? {})) {
       if (!nodes.has(symId(f, name))) continue;
       for (const l of lines) addEdge({ from: fileId(f), to: symId(f, name), kind: 'uses', confidence: 'exact', sameFile: true, names: [name] }, l);
+    }
+  }
+
+  // ---- a call on the object itself to a method that does not exist: reported only when we can PROVE it -----------------
+  const subclassed = new Set<string>();                                           // classes some other class inherits from: a method a base calls may be provided by a subclass (hooks, mixins)
+  for (const fx of facts.values()) for (const bs of Object.values(fx.classBases ?? {})) for (const b of bs) subclassed.add(b.split('.').pop()!);
+  const bindsCache = new Map<string, Map<string, { imp: RawImport; name: string }>>();
+  const bindsOf = (file: string) => {
+    let m = bindsCache.get(file);
+    if (!m) {
+      m = new Map();
+      for (const imp of facts.get(file)?.imports ?? [])
+        if (imp.locals && imp.locals.length === imp.names.length) imp.names.forEach((nm, i) => { if (imp.locals![i]) m!.set(imp.locals![i], { imp, name: nm }); });
+      bindsCache.set(file, m);
+    }
+    return m;
+  };
+  /** The class and everything it inherits from, as far as the project goes. `complete` is false if any base is outside the project (a library class may add methods). */
+  const chainOf = (file: string, cls: string, acc = { files: new Set<string>(), classes: new Set<string>(), complete: true }, depth = 0) => {
+    const key = `${file}\u0000${cls}`;
+    if (acc.classes.has(key)) return acc;
+    acc.classes.add(key); acc.files.add(file);
+    if (depth > 6) { acc.complete = false; return acc; }
+    for (const b of facts.get(file)?.classBases?.[cls] ?? []) {
+      if (b === 'object') continue;
+      if (nodes.get(symId(file, b))?.symKind === 'class') { chainOf(file, b, acc, depth + 1); continue; }
+      const bd = bindsOf(file).get(b);
+      let ok = false;
+      if (bd && bd.name !== 'default' && bd.name !== '*')
+        for (const tf of resolver.resolve(file, langOf(file)!, bd.imp.spec, bd.imp.names).files) {
+          const c = findDef(tf, bd.name), cn = c && nodes.get(c.id);
+          if (cn?.symKind === 'class' && cn.path) { chainOf(cn.path, cn.name, acc, depth + 1); ok = true; break; }
+        }
+      if (!ok) acc.complete = false;
+    }
+    return acc;
+  };
+  /**
+   * `self.name()` / `this.name()` in class `cls` of file `f`: a method that is not there. Provable only when every base class is in
+   * the project, nothing dynamic can add members (__getattr__, Proxy, setattr...), and the word appears nowhere else in the files of
+   * the class and its bases (so `self.name = ...`, class fields and `this.name = this.name.bind(this)` all count as "there").
+   */
+  const provablyNoMethod = (f: string, cls: string, member: string): { in: string; suggest?: string } | undefined => {
+    if (/^__.*__$/.test(member) || member === 'constructor' || !/^[A-Za-z_$][\w$]*$/.test(member)) return;
+    if (subclassed.has(cls)) return;
+    const chain = chainOf(f, cls);
+    if (!chain.complete) return;
+    const re = wordRe(member);
+    for (const file of chain.files) {
+      const text = readText(root, file, maxBytes);
+      if (text === undefined) return;
+      if (/__getattr(ibute)?__|__setattr__|setattr\(|\bnew Proxy\b|Object\.assign\(this|__dict__|\bexec\(|\beval\(|\bglobals\(\)|\bsys\.modules\b|import_module|__import__|\blocals\(\)\.update/.test(text)) return;
+      const allowed = new Set((facts.get(file)?.selfCalls ?? []).filter(s => s.member === member && s.call).map(s => s.line));   // any other mention (a read, an assignment, a field) means it may be defined
+      const lines = text.split('\n');
+      for (let i = 0; i < lines.length; i++) if (re.test(lines[i]) && !allowed.has(i + 1)) return;
+    }
+    const known: string[] = [];
+    for (const key of chain.classes) {
+      const [file, c] = key.split('\u0000');
+      for (const d of facts.get(file)?.defs ?? []) if (d.name.startsWith(`${c}.`)) known.push(d.name.slice(c.length + 1));
+    }
+    return { in: [...chain.files].sort()[0], suggest: similarName(member, known) };
+  };
+
+  // ---- calls on the object itself: self.m() / this.m() / super().m() / Cls.m() / a Go receiver r.m() -> the method ----
+  //   exact:     the class itself defines the method (or, Go, the receiver's type does)
+  //   heuristic: found on a base class (same file, or imported), since a subclass may override it
+  for (const [f, fx] of facts) {
+    if (!fx.selfCalls?.length) continue;
+    const lang = langOf(f)!;
+    if (lang === 'go') {
+      const dir = posix.dirname(f);
+      const methods = goMethods(`${dir}\u0000pkg`, (filesByDir.get(dir) ?? []).filter(x => langOf(x) === 'go'));   // the same index the typed-variable calls use
+      for (const sc of fx.selfCalls) {
+        const want = `${sc.cls}.${sc.member}`, file = methods.get(want);
+        if (file) addEdge({ from: fileId(f), to: symId(file, want), kind: 'uses', confidence: 'exact', ...(file === f ? { sameFile: true } : { samePkg: true }), names: [sc.member] }, sc.line);
+      }
+      continue;
+    }
+    const binds = new Map<string, { imp: RawImport; name: string }>();            // a base class that is imported: local name -> its import
+    for (const imp of fx.imports)
+      if (imp.locals && imp.locals.length === imp.names.length) imp.names.forEach((nm, i) => { if (imp.locals![i]) binds.set(imp.locals![i], { imp, name: nm }); });
+    const bases = fx.classBases ?? {};
+    const find = (cls: string, member: string, depth: number, seen: Set<string>): { to: string; exact: boolean; cross: boolean } | undefined => {
+      if (seen.has(cls) || depth > 6) return;
+      seen.add(cls);
+      if (nodes.has(symId(f, `${cls}.${member}`))) return { to: symId(f, `${cls}.${member}`), exact: depth === 0, cross: false };
+      return fromBases(cls, member, depth + 1, seen);
+    };
+    const fromBases = (cls: string, member: string, depth: number, seen: Set<string>): { to: string; exact: boolean; cross: boolean } | undefined => {
+      for (const b of bases[cls] ?? []) {
+        const hit = find(b, member, depth, seen);
+        if (hit) return { ...hit, exact: false };
+        const bd = binds.get(b);
+        if (!bd || bd.name === 'default' || bd.name === '*') continue;
+        for (const t of resolver.resolve(f, lang, bd.imp.spec, bd.imp.names).files) {
+          const cls2 = findDef(t, bd.name);
+          if (cls2 && nodes.get(cls2.id)?.symKind === 'class' && nodes.has(`${cls2.id}.${member}`)) return { to: `${cls2.id}.${member}`, exact: false, cross: true };
+        }
+      }
+    };
+    for (const sc of fx.selfCalls) {
+      const hit = sc.super ? fromBases(sc.cls, sc.member, 1, new Set([sc.cls])) : find(sc.cls, sc.member, 0, new Set());
+      if (hit) addEdge({ from: fileId(f), to: hit.to, kind: 'uses', confidence: hit.exact ? 'exact' : 'heuristic', ...(hit.cross ? {} : { sameFile: true }), names: [sc.member] }, sc.line);
+      else if (!sc.super && sc.call) {                                                  // only something written as a call can be "a method that is not there"
+        const bad = provablyNoMethod(f, sc.cls, sc.member);
+        const raw = nodes.get(fileId(f))?.raw;
+        if (bad && raw && !raw.missingRefs?.some(m => m.kind === 'method' && m.owner === sc.cls && m.name === sc.member && m.line === sc.line))
+          (raw.missingRefs ??= []).push({ kind: 'method', name: sc.member, owner: sc.cls, line: sc.line, in: bad.in, suggest: bad.suggest });
+      }
     }
   }
 

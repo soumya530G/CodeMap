@@ -25,7 +25,7 @@ export interface ProjectState {
 }
 export interface SavedState { global: GlobalPrefs; project: ProjectState; meta: { root: string } }
 
-const FILTER_BOOLS = ['showStd', 'showExternal', 'showSamePkg', 'showInside', 'showUsedBy', 'showSource', 'groupByFile', 'showUnmatched', 'showExternalApi'];
+const FILTER_BOOLS = ['showStd', 'showExternal', 'showSamePkg', 'showInside', 'showUsedBy', 'showSource', 'showDebug', 'showLines', 'groupByFile', 'showUnmatched', 'showExternalApi'];
 const FILTER_STRINGS = ['treeText', 'apiText'];
 const FILTER_LISTS = ['hideLangs', 'hideMethods'];
 const MAX_LIST = 50_000, MAX_STR = 1000;
@@ -55,6 +55,7 @@ export function sanitize(body: unknown): { global: GlobalPrefs; project: Project
     const out: Record<string, unknown> = {};
     for (const k of FILTER_BOOLS) if (k in f) { if (typeof f[k] !== 'boolean') return `filters.${k} must be true or false`; out[k] = f[k]; }
     for (const k of FILTER_STRINGS) if (k in f) { if (typeof f[k] !== 'string' || f[k].length > MAX_STR) return `filters.${k} must be a short string`; out[k] = f[k]; }
+    if ('v' in f) { if (typeof f.v !== 'number' || !Number.isInteger(f.v) || f.v < 0 || f.v > 1000) return 'filters.v must be a small whole number'; out.v = f.v; }
     for (const k of FILTER_LISTS) if (k in f) { const l = strList(f[k], 100); if (!l) return `filters.${k} must be a short list of strings`; out[k] = l; }
     project.filters = out;
   }

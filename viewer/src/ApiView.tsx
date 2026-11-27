@@ -1,8 +1,10 @@
-import { useContext, useMemo } from 'react';
+import { useContext, useMemo, useRef, useState } from 'react';
 import { ReactFlow, Background, Controls, Handle, Position, type Node, type Edge, type NodeProps } from '@xyflow/react';
 import { colorOf, type GNode, type Index } from './data';
 import { FiltersContext } from './filters';
 import { ColorModeContext } from './colormode';
+import { CodeDrawer, type CodeInfo } from './CodeDrawer';
+import { CenterButton } from './CenterButton';
 
 const METHOD_COLOR: Record<string, string> = {
   GET: '#10b981', POST: '#3b82f6', PUT: '#f59e0b', PATCH: '#a855f7', DELETE: '#ef4444', ANY: '#64748b', HEAD: '#64748b', OPTIONS: '#64748b',
@@ -11,6 +13,7 @@ const METHOD_COLOR: Record<string, string> = {
 interface Data extends Record<string, unknown> {
   title: string; sub?: string; color: string; badge?: string; dashed?: boolean; fileId?: string;
   onOpen?: (id: string) => void;
+  code?: CodeInfo; onCode?: (c: CodeInfo) => void;      // the </> button: show the code behind this box
 }
 
 function ApiNode({ data }: NodeProps<Node<Data>>) {
@@ -18,18 +21,21 @@ function ApiNode({ data }: NodeProps<Node<Data>>) {
     <div className={`apinode ${data.fileId ? 'file' : ''} ${data.dashed ? 'dashed' : ''}`} style={{ borderColor: data.color }}
       onClick={() => data.fileId && data.onOpen?.(data.fileId)} title={data.fileId ? 'Open in Relations' : undefined}>
       <Handle type="target" position={Position.Left} style={{ background: data.color }} />
+      {data.code && <button className="codebtn-head nodrag" title="Show the code" aria-label="Show the code" onClick={e => { e.stopPropagation(); data.onCode?.(data.code!); }}>{'</>'}</button>}
       <div className="t">{data.badge && <span className="badge" style={{ background: data.color }}>{data.badge}</span>}{data.title}</div>
       {data.sub && <div className="s">{data.sub}</div>}
       <Handle type="source" position={Position.Right} style={{ background: data.color }} />
     </div>
   );
 }
-const nodeTypes = { api: ApiNode, head: ({ data }: NodeProps<Node<{ label: string }>>) => <div className="colhead">{data.label}</div> };
+const nodeTypes = { api: ApiNode, note: ({ data }: NodeProps<Node<{ text: string }>>) => <div className="colnote">{data.text}</div>, head: ({ data }: NodeProps<Node<{ label: string }>>) => <div className="colhead">{data.label}</div> };
 
 const COL = { client: 0, endpoint: 470, handler: 940 };
 const ROW = 88;
 
-export function ApiView({ idx, onOpenFile, highlight }: { idx: Index; onOpenFile: (id: string) => void; highlight?: { id: string; nonce: number } }) {
+export function ApiView({ idx, onOpenFile, highlight, onBlast, onPath }: { idx: Index; onOpenFile: (id: string) => void; highlight?: { id: string; nonce: number }; onBlast?: (id: string) => void; onPath?: (from: string, to: string) => void }) {
+  const [code, setCode] = useState<CodeInfo>();
+  const flow = useRef<{ fitView: (o?: { padding?: number; duration?: number }) => unknown }>(undefined);
   const f = useContext(FiltersContext);
   const mode = useContext(ColorModeContext);
   const { nodes, edges, count, total } = useMemo(() => {
@@ -40,6 +46,10 @@ export function ApiView({ idx, onOpenFile, highlight }: { idx: Index; onOpenFile
       .filter(n => n.symKind === 'route' || (n.symKind === 'unmatched' ? f.showUnmatched : f.showExternalApi))
       .filter(n => !text || n.name.toLowerCase().includes(text))
       .sort((a, b) => a.name.replace(/^\w+ /, '').localeCompare(b.name.replace(/^\w+ /, '')) || a.name.localeCompare(b.name));
+    const handlerCode = (epId: string): CodeInfo | undefined => {          // an endpoint's code is its handler's
+      const h = idx.byId.get(idx.handles.find(x => x.from === epId)?.to ?? '');
+      return h?.kind === 'symbol' && h.path ? { fileId: `file:${h.path}`, symbolId: h.id } : h?.kind === 'file' ? { fileId: h.id } : undefined;
+    };
     const epIndex = new Map(endpoints.map((e, i) => [e.id, i]));
 
     // order the side columns by the average row of the endpoints they connect to (fewer crossing lines)
@@ -62,10 +72,15 @@ export function ApiView({ idx, onOpenFile, highlight }: { idx: Index; onOpenFile
       ns.push({ id: `${role}:${id}`, type: 'api', position: { x, y }, data: {
         title: g?.kind === 'symbol' ? g.name : g?.path ?? id, sub: sub ?? (g?.kind === 'symbol' ? g.path : g?.lang),
         color: g ? colorOf(g) : '#94a3b8', fileId: g?.kind === 'file' ? g.id : g?.kind === 'symbol' ? `file:${g.path}` : undefined, onOpen: onOpenFile,
+        code: g?.kind === 'file' ? { fileId: g.id } : g?.kind === 'symbol' && g.path ? { fileId: `file:${g.path}`, symbolId: g.id } : undefined, onCode: setCode,
       } satisfies Data });
 
     clients.forEach((id, i) => fileNode(id, COL.client, i * ROW, 'c', idx.byId.get(id)));
     handlers.forEach((id, i) => fileNode(id, COL.handler, i * ROW, 'r', idx.byId.get(id)));
+    // an empty column would look broken: say why it is empty
+    const note = (x: number, text: string) => ns.push({ id: `note:${x}`, type: 'note', position: { x, y: 0 }, data: { text }, draggable: false, selectable: false });
+    if (!clients.length) note(COL.client, 'No callers found in this project.');
+    if (!handlers.length) note(COL.handler, 'No handlers found.');
     const scale = Math.max(clients.length, handlers.length, endpoints.length) * ROW;
     endpoints.forEach((e, i) => {
       const [method, ...rest] = e.name.split(' ');
@@ -74,6 +89,7 @@ export function ApiView({ idx, onOpenFile, highlight }: { idx: Index; onOpenFile
         title: rest.join(' '), badge: method, color: kind === 'route' ? METHOD_COLOR[method] ?? '#64748b' : '#f43f5e',
         sub: kind === 'route' ? e.path : kind === 'external-api' ? 'another service' : 'no matching server route found',
         dashed: kind !== 'route',
+        code: handlerCode(e.id), onCode: setCode,
       } satisfies Data });
     });
 
@@ -101,11 +117,13 @@ export function ApiView({ idx, onOpenFile, highlight }: { idx: Index; onOpenFile
   if (!count) return <div className="msg"><span className="big">🌐</span><b>No API endpoints found (yet).</b><br />This view lights up when your code has server routes (Express, Flask, FastAPI, Go net/http, gin…) or calls to them (fetch, axios, requests, http.Get…).</div>;
   return (
     <div className="flow">
-      <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView minZoom={0.15} nodesConnectable={false}
+      <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView onInit={i => { flow.current = i; }} minZoom={0.15} nodesConnectable={false}
         proOptions={{ hideAttribution: true }}>
-        <Background gap={24} /><Controls showInteractive={false} />
+        <Background gap={24} /><Controls showInteractive={false} showFitView={false} />
       </ReactFlow>
-      <div className="hint" style={{ left: 60 }}>Solid line: a sure match · dashed: a best guess · red dashed box: called, but no matching server route · click a file to open it</div>
+      <CenterButton onClick={() => flow.current?.fitView({ padding: 0.15, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 400 })} />
+      {code && <CodeDrawer idx={idx} info={code} onClose={() => setCode(undefined)} onBlast={onBlast} onPath={onPath} />}
+      <div className="hint" style={{ left: 60 }}>Solid line: a sure match · dashed: a best guess · red dashed box: called, but no matching server route · click a file to open it · {'</>'} shows its code</div>
     </div>
   );
 }

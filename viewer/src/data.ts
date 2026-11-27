@@ -4,10 +4,12 @@ export interface GNode {
   raw?: RawDebug;
 }
 export interface RawDebug {
-  imports: { spec: string; names: string[]; line: number; usage?: Record<string, number[]>; resolved: string[]; external?: string; stdlib?: boolean; dir?: string; unresolved?: boolean }[];
+  imports: { spec: string; names: string[]; line: number; usage?: Record<string, number[]>; resolved: string[]; external?: string; stdlib?: boolean; dir?: string; unresolved?: boolean; guarded?: boolean; missing?: { name: string; in: string; suggest?: string }[] }[];
   routes: { method: string; path: string; written: string; line: number; handler?: string }[];
   calls: { method: string; path: string; line: number; heuristic?: boolean }[];
   mounts: { prefix: string; target?: string; line: number }[];
+  /** calls that cannot work: a method the class (and everything it inherits from in the project) does not have, or a member the project package does not have */
+  missingRefs?: { kind: 'method' | 'package'; name: string; owner: string; line: number; in?: string; suggest?: string }[];
 }
 export interface GEdge {
   from: string; to: string; kind: 'contains' | 'imports' | 'uses' | 'calls' | 'handles';

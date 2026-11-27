@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { index, setColorMode, type ColorMode, type Graph } from './data';
 import { TreeView, type Reveal } from './TreeView';
-import { RelationsView, type Focus } from './RelationsView';
+import { RelationsView, type CanvasSnap, type Focus, type TypedAsk } from './RelationsView';
+import type { AskOption, ImpactAsk } from './ask';
 import { ApiView } from './ApiView';
 import { SearchBox } from './SearchBox';
 import { FilterPanel } from './FilterPanel';
@@ -10,12 +11,14 @@ import { Toast, type ToastMsg } from './Toast';
 import { buildProgress, exploredCount, newlyCompleted } from './progress';
 import { summarize } from './overview';
 import { ColorModeContext } from './colormode';
+import { BackIcon, SyncIcon } from './icons';
 import { getGlobal, getProject, initState, setGlobal, setProject } from './state';
 import { FiltersContext, loadFilters, saveFilters, type Filters } from './filters';
 import type { Hit } from './search';
 import { toPng } from 'html-to-image';
 
 type Tab = 'tree' | 'relations' | 'api';
+interface View { tab: Tab; focus?: Focus; reveal?: Reveal; apiHl?: Reveal }   // where you are (one step of the back history)
 
 /** Waits for the saved state (so the first paint already has your colour mode, filters, progress...) and then shows the app. */
 export function App() {
@@ -35,11 +38,41 @@ function AppInner() {
   const [focus, setFocus] = useState<Focus | undefined>(initialFile ? { id: initialFile, nonce: 0 } : undefined);
   const [reveal, setReveal] = useState<Reveal>();
   const [apiHl, setApiHl] = useState<Reveal>();
+  // Back arrow: every move between tabs / files is a step of history. Steps live in the browser's own history too, so the browser's
+  // Back button (and Alt+←) do the same thing as the ← in the top bar.
+  const nav = useRef({ views: new Map<number, View>(), pos: 0 });
+  const [canBack, setCanBack] = useState(false);
+  const canvasStore = useRef(new Map<number, CanvasSnap>());     // Relations canvases kept while you look at another tab
+  const lastFocus = useRef<Focus | undefined>(focus);              // the file whose canvas you last had open on Relations
+  const apply = (v: View) => { if (v.tab === 'relations' && v.focus) lastFocus.current = v.focus; setTab(v.tab); setFocus(v.focus); setReveal(v.reveal); setApiHl(v.apiHl); };
+  const go = (next: Partial<View>) => {
+    // the Relations tab always means "the canvas you last had", even when the step we are on (say the Tree) was reached before you opened it
+    const fill: Partial<View> = next.tab === 'relations' && !('focus' in next) ? { ...next, focus: lastFocus.current ?? focus } : next;
+    const cur: View = { tab, focus, reveal, apiHl }, v: View = { ...cur, ...fill };
+    if (v.tab === 'relations' && v.focus) lastFocus.current = v.focus;
+    if (v.tab === cur.tab && v.focus === cur.focus && v.reveal === cur.reveal && v.apiHl === cur.apiHl) return;   // nowhere new
+    nav.current.views.set(nav.current.pos, cur);
+    const p = ++nav.current.pos; nav.current.views.set(p, v);
+    try { history.pushState({ cm: p }, ''); } catch { /* history unavailable: the ← just stays off */ }
+    setCanBack(true); apply(v);
+  };
+  useEffect(() => {
+    nav.current.views.set(0, { tab, focus, reveal, apiHl });
+    try { history.replaceState({ cm: 0 }, ''); } catch { /* ignore */ }
+    const onPop = (e: PopStateEvent) => {
+      const p = (e.state as { cm?: number } | null)?.cm;
+      const v = typeof p === 'number' ? nav.current.views.get(p) : undefined;
+      if (!v || p === undefined) return;
+      nav.current.pos = p; setCanBack(p > 0); apply(v);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [filters, setFiltersState] = useState<Filters>(loadFilters);
   const setFilters = (f: Filters) => { setFiltersState(f); saveFilters(f); };
 
-  const load = () =>
-    fetch('/graph.json')
+  const load = (refresh = false) =>
+    fetch(refresh ? '/graph.json?refresh=1' : '/graph.json')
       .then(async r => {
         const j = await r.json().catch(() => ({ error: `server returned non-JSON (HTTP ${r.status})` }));
         if (j.error) throw new Error(j.error);
@@ -59,7 +92,7 @@ function AppInner() {
   const [toast, setToast] = useState<ToastMsg>();
   const celebrated = useRef<Set<string>>(new Set());
   const exploredRef = useRef(explored); exploredRef.current = explored;
-  useEffect(() => { document.title = graph ? `codemap · ${graph.root}` : 'codemap'; }, [graph?.root]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { document.title = graph ? `CodeMap · ${graph.root}` : 'CodeMap'; }, [graph?.root]); // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, setBusy] = useState(false);
   /** Save what's currently on screen (tree / relations / api) as a PNG. */
   const exportPng = async () => {
@@ -116,16 +149,40 @@ function AppInner() {
   };
   const doneCount = progress ? exploredCount(progress, explored) : 0;
   const closeStart = () => { setStartOpen(false); setProject({ startDismissed: true }); };
-  const showStart = () => { setTab('tree'); setStartOpen(true); };
+  const showStart = () => { go({ tab: 'tree' }); setStartOpen(true); };
 
-  const openFile = (id: string, sym?: string) => { setFocus({ id, sym, nonce: Date.now() }); setTab('relations'); };
+  const openFile = (id: string, sym?: string) => go({ focus: { id, sym, nonce: Date.now() }, tab: 'relations' });
+  const openFolder = (id: string) => go({ focus: { id, nonce: Date.now() }, tab: 'relations' });     // a folder: all its files as small boxes in Relations
+
+  const [typed, setTyped] = useState<TypedAsk>();
+  /** A typed question ("blast X", "path A B", "dead") was chosen in the search box. */
+  const onAsk = (o: AskOption) => {
+    if (o.open) {
+      const n = idx!.byId.get(o.open.id)!;
+      if (o.open.kind === 'file') openFile(o.open.id);
+      else if (o.open.kind === 'symbol') openFile(`file:${n.path}`, n.name);
+      else { setFilters({ ...filters, hideMethods: [], showUnmatched: true, showExternalApi: true, apiText: '' }); go({ apiHl: { id: o.open.id, nonce: Date.now() }, tab: 'api' }); }
+      return;
+    }
+    if (o.ask) askImpact(o.ask);
+  };
+  /** Show an Impact page (what breaks / path) on the Relations tab, on the current canvas (or one for the thing's own file). */
+  const askImpact = (ask: ImpactAsk) => {
+    const last = ask.kind === 'trace' ? ask.frames[ask.frames.length - 1] : undefined;
+    const id = ask.kind === 'blast' ? ask.target : ask.kind === 'path' ? ask.from : last ? (last.symbolId ?? last.fileId) : '', n = idx!.byId.get(id);
+    const fileId = id.startsWith('file:') ? id : n?.path ? `file:${n.path}` : lastFocus.current?.id;
+    const target = lastFocus.current ?? (fileId && idx!.byId.has(fileId) ? { id: fileId, nonce: Date.now() } : undefined);
+    if (!target) return;                                       // nothing to hang the page on
+    setTyped({ nonce: Date.now(), ask });
+    go({ focus: target, tab: 'relations' });
+  };
 
   const onPick = (h: Hit) => {
     const n = idx!.byId.get(h.id)!;
     if (h.kind === 'file') openFile(h.id);
     else if (h.kind === 'symbol') openFile(`file:${n.path}`, n.name);
-    else if (h.kind === 'dir') { setFilters({ ...filters, hideLangs: [], treeText: '' }); setReveal({ id: h.id, nonce: Date.now() }); setTab('tree'); }
-    else { setFilters({ ...filters, hideMethods: [], showUnmatched: true, showExternalApi: true, apiText: '' }); setApiHl({ id: h.id, nonce: Date.now() }); setTab('api'); }
+    else if (h.kind === 'dir') { setFilters({ ...filters, hideLangs: [], treeText: '' }); go({ reveal: { id: h.id, nonce: Date.now() }, tab: 'tree' }); }
+    else { setFilters({ ...filters, hideMethods: [], showUnmatched: true, showExternalApi: true, apiText: '' }); go({ apiHl: { id: h.id, nonce: Date.now() }, tab: 'api' }); }
   };
 
   return (
@@ -133,41 +190,40 @@ function AppInner() {
     <FiltersContext.Provider value={filters}>
       <div className="app">
         <header>
-          <h1><span className="logo">🗺️</span> codemap</h1>
-          {idx && <SearchBox idx={idx} onPick={onPick} />}
+          <h1><span className="logo">🐮</span> CodeMap</h1>
+          {idx && <SearchBox idx={idx} onPick={onPick} onAsk={onAsk} />}
           {progress && progress.total > 0 && (
-            <button className="prog" onClick={showStart} title={`${graph?.root}\n🌱 You've opened ${doneCount} of ${progress.total} code files. Click for details.${graph?.stats ? `\n\n${graph.stats.parsed} of ${graph.stats.files} files read · skipped: ${graph.stats.skippedByGitignore} by .gitignore, ${graph.stats.skippedByPatterns} by ignore patterns, ${graph.stats.skippedTooBigOrMinified} too big or minified` : ''}`}>
+            <div className="prog" title={`You've opened ${doneCount} out of ${progress.total} files`}>
               <span className="pname">{graph?.root}</span>
               <span className="bar"><i style={{ width: `${(100 * doneCount) / progress.total}%` }} /></span>
               <span className="num">{doneCount} / {progress.total}</span>
-            </button>
+            </div>
           )}
           <nav>
-            {idx && <button onClick={showStart} title="Start here: a friendly tour of this project" aria-label="Start here">🏠</button>}
-            <button className={`tab-tree ${tab === 'tree' ? 'on' : ''}`} onClick={() => setTab('tree')} title="Your project's folders and files">🌳 Tree</button>
-            <button className={`tab-relations ${tab === 'relations' ? 'on' : ''}`} onClick={() => setTab('relations')} title="How files use each other">🔗 Relations</button>
-            <button className={`tab-api ${tab === 'api' ? 'on' : ''}`} onClick={() => setTab('api')} title="Who calls which server endpoint">🌐 API</button>
+            {idx && <button onClick={showStart} title="Home" aria-label="Home">🏠</button>}
+            <button className={`tab-tree ${tab === 'tree' ? 'on' : ''}`} onClick={() => go({ tab: 'tree' })} aria-label="Tree" title="Tree: your project's folders and files">🌳</button>
+            <button className={`tab-relations ${tab === 'relations' ? 'on' : ''}`} onClick={() => go({ tab: 'relations' })} title="How files use each other">🔗 Relations</button>
+            <button className={`tab-api ${tab === 'api' ? 'on' : ''}`} onClick={() => go({ tab: 'api' })} title="Who calls which server endpoint">🌐 API</button>
             <span className="sep" />
-            {idx && <FilterPanel tab={tab} idx={idx} set={setFilters} />}
+            {idx && <FilterPanel tab={tab} idx={idx} set={setFilters} density={density} setDensity={setDensity} />}
             <button className="colour-btn" data-mode={colorMode} aria-label="Colours"
               onClick={() => { const m = colorMode === 'type' ? 'file' : 'type'; setGlobal({ colorMode: m }); setMode(m); }}
               title={`Colours: ${colorMode === 'type' ? 'one colour for each kind of file (Python, Go, ...)' : 'a different colour for every file'}.\nClick for ${colorMode === 'type' ? 'a different colour for every file' : 'one colour for each kind of file'}.`}>🎨</button>
-            <button className="density-btn" data-density={density} onClick={() => setDensity(d => (d === 'cozy' ? 'compact' : 'cozy'))}
-              title="Cozy: bigger and friendlier. Compact: small text, more on screen.">{density === 'cozy' ? '▦ Cozy' : '▤ Compact'}</button>
-            <button onClick={exportPng} disabled={busy || !idx} title="Save what you see as a picture">{busy ? '…' : '📷'}</button>
-            <button onClick={load} title="Read the project again (picks up your latest edits)">↻</button>
+            <button onClick={exportPng} disabled={busy || !idx} title="Capture">{busy ? '…' : '📷'}</button>
+            <button className="sync-btn" onClick={() => load(true)} aria-label="Sync latest code" title="Sync latest code"><SyncIcon /></button>
           </nav>
         </header>
         <main>
-          {err && <div className="msg"><span className="big">😕</span>{err.startsWith('PNG') ? err : <><b>Couldn't read your project.</b><br />{err}<br />Is the codemap server still running in your terminal? If so, try ↻ again.</>}</div>}
+          {err && <div className="msg"><span className="big">😕</span>{err.startsWith('PNG') ? err : <><b>Couldn't read your project.</b><br />{err}<br />Is the CodeMap server still running in your terminal? If so, press the Sync latest code button again.</>}</div>}
           {!idx && !err && <div className="msg boot"><span className="big">🔍</span><b>Reading your project…</b><br />Big projects can take a little while the first time.</div>}
-          {idx && tab === 'tree' && <TreeView idx={idx} onOpenFile={id => openFile(id)} reveal={reveal} explored={explored} progress={progress} />}
+          {idx && tab === 'tree' && <TreeView idx={idx} onOpenFile={id => openFile(id)} onOpenFolder={openFolder} reveal={reveal} explored={explored} progress={progress} />}
           {idx && overview && tab === 'tree' && startOpen && (
             <StartPanel o={overview} onClose={closeStart} explored={doneCount} total={progress?.total ?? 0} onReset={resetProgress}
-              onOpenFile={id => { closeStart(); openFile(id); }} onApi={() => { closeStart(); setTab('api'); }} />
+              onOpenFile={id => { closeStart(); openFile(id); }} onApi={() => { closeStart(); go({ tab: 'api' }); }} />
           )}
-          {idx && tab === 'api' && <ApiView idx={idx} onOpenFile={id => openFile(id)} highlight={apiHl} />}
-          {idx && tab === 'relations' && <RelationsView idx={idx} focus={focus} onStart={showStart} onExplore={markExplored} />}
+          {idx && tab === 'api' && <ApiView idx={idx} onOpenFile={id => openFile(id)} highlight={apiHl} onBlast={id => askImpact({ kind: 'blast', target: id })} onPath={(from, to) => askImpact({ kind: 'path', from, to })} />}
+          {idx && tab !== 'relations' && canBack && <button className="tool back floating-back" onClick={() => history.back()} aria-label="Back" title="Back to where you were (Alt+←)"><BackIcon /></button>}
+          {idx && tab === 'relations' && <RelationsView idx={idx} focus={focus} onStart={showStart} onExplore={markExplored} store={canvasStore} typed={typed} onTyped={() => setTyped(undefined)} onBack={() => history.back()} onTree={() => go({ tab: 'tree' })} canBack={canBack} />}
         </main>
         {toast && <Toast msg={toast} onDone={() => setToast(undefined)} />}
       </div>

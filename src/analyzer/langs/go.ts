@@ -1,5 +1,5 @@
 import type { SyntaxNode } from '../parser.js';
-import type { FileFacts } from '../types.js';
+import type { FileFacts, RawSelfCall } from '../types.js';
 import { InstanceCollector } from './members.js';
 import { scanGoIdents } from './go-idents.js';
 
@@ -77,6 +77,23 @@ export function extractGo(root: SyntaxNode, withMembers = true): FileFacts {
   }
   }
   f.instances = inst.result();
+  if (withMembers) {                                                              // `func (s *Server) Start() { s.stop() }`: calls on the method's own receiver
+    const calls: RawSelfCall[] = [], seen = new Set<string>();
+    for (const m of root.descendantsOfType('method_declaration')) {
+      const rp = m.childForFieldName('receiver')?.namedChildren[0];
+      const rn = rp?.childForFieldName('name')?.text;
+      let rt = rp?.childForFieldName('type');
+      if (rt?.type === 'pointer_type' || rt?.type === 'generic_type') rt = rt.namedChildren[0];
+      if (!rn || rn === '_' || rt?.type !== 'type_identifier') continue;
+      for (const sel of m.childForFieldName('body')?.descendantsOfType('selector_expression') ?? []) {
+        const op = sel.childForFieldName('operand'), fld = sel.childForFieldName('field');
+        if (op?.type !== 'identifier' || op.text !== rn || !fld) continue;
+        const k = `${rt.text}\u0000${fld.text}\u0000${sel.startPosition.row}`;
+        if (!seen.has(k)) { seen.add(k); calls.push({ cls: rt.text, member: fld.text, line: sel.startPosition.row + 1 }); }
+      }
+    }
+    if (calls.length) f.selfCalls = calls;
+  }
   const instVars = new Set(f.instances.map(i => i.v));
   f.members = [];
 

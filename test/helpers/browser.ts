@@ -1,5 +1,5 @@
 // Minimal headless-Chromium driver over the DevTools protocol (no extra dependencies).
-import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, execFileSync, type ChildProcess } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -19,6 +19,11 @@ export class Browser {
     const port = 9400 + Math.floor(Math.random() * 400);
     b.profile = `${process.cwd()}/test/.tmp-chrome-${port}`; mkdirSync(b.profile, { recursive: true });
     b.proc = spawn(bin, ['--headless', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${b.profile}`, 'about:blank'], { stdio: 'ignore' });
+    // If the test run is interrupted (Ctrl+C, a timeout, a crash) the browser must not be left running: snap-packaged Chromium keeps going on its own.
+    // (`chromium` can be a wrapper that starts the real browser elsewhere, so stop everything that uses this test profile, not just our child)
+    const kill = () => { try { b.proc.kill('SIGKILL'); } catch { /* gone already */ } spawnSync('pkill', ['-9', '-f', `--user-data-dir=${b.profile}`]); };
+    process.once('exit', kill);
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(sig, () => { kill(); process.exit(1); });
     let targets: any[] = [];
     for (let i = 0; i < 60 && !targets.length; i++) { try { targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); } catch { await sleep(200); } }
     const page = targets.find(t => t.type === 'page');
@@ -90,7 +95,8 @@ export class Browser {
 
   async close() {
     try { this.ws.close(); } catch { /* already closed */ }
-    this.proc.kill();
+    try { this.proc.kill('SIGKILL'); } catch { /* gone already */ }
+    spawnSync('pkill', ['-9', '-f', `--user-data-dir=${this.profile}`]);
     await sleep(200);
     rmSync(this.profile, { recursive: true, force: true });
   }

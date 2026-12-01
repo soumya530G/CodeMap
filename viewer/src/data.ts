@@ -54,6 +54,7 @@ export interface Index {
   importedBy: Map<string, GEdge[]>;          // file -> imports edges pointing AT it
   calls: GEdge[];                            // file -> endpoint
   handles: GEdge[];                          // endpoint -> handler symbol/file
+  full?: Index;                              // set on the view without test files: the complete index (questions like dead code still read the real thing)
 }
 
 export function index(g: Graph): Index {
@@ -78,4 +79,24 @@ export function index(g: Graph): Index {
     else if (!e.sameFile) push(uses, e.from, e);
   }
   return { g, byId, children, imports, uses, importedBy, calls, handles };
+}
+
+const TEST_PATH = (p: string) => /(^|\/)(tests?|__tests__|spec|e2e)\//i.test(p) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(p) || /_test\.(go|py)$/.test(p) || /(^|\/)(test_[^/]*\.py|conftest\.py)$/.test(p);
+export const isTestFile = (path: string | undefined) => !!path && TEST_PATH(path);
+
+/** The same project without its test files (their functions, folders that held only tests, and every link to or from them). The complete index stays reachable as `.full`. */
+export function withoutTests(idx: Index): Index {
+  const gone = new Set<string>();
+  for (const n of idx.g.nodes) if ((n.kind === 'file' || n.kind === 'symbol') && isTestFile(n.path)) gone.add(n.id);
+  if (!gone.size) return idx;
+  const keepFiles = idx.g.nodes.filter(n => n.kind === 'file' && !gone.has(n.id)).map(n => n.path ?? '');
+  const nodes = idx.g.nodes.filter(n => {
+    if (gone.has(n.id)) return false;
+    if (n.kind === 'dir' && n.path && n.path !== '.') return keepFiles.some(f => f.startsWith(`${n.path}/`));        // a folder with only tests in it goes too
+    return true;
+  });
+  const ids = new Set(nodes.map(n => n.id));
+  const out = index({ ...idx.g, nodes, edges: idx.g.edges.filter(e => ids.has(e.from) && ids.has(e.to)) });
+  out.full = idx;
+  return out;
 }

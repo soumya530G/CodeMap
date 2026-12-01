@@ -1,16 +1,17 @@
 // End-to-end UI tests: real server + real (headless) Chromium. Skipped automatically if no Chromium is installed.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import type { Server } from 'node:http';
-import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { serve } from '../src/serve.js';
+import { reportCaught } from '../src/errors.js';
 import { Browser, findChromium } from './helpers/browser.js';
 
 const chromium = findChromium();
 const skip = chromium ? false : 'no Chromium found';
-let b: Browser; let calls = ''; let deep = ''; let fan = ''; let api = ''; let prefix = ''; let gopkg = ''; let methods = ''; let ov = ''; let many = ''; let chain = ''; const servers: Server[] = [];
+let b: Browser; let calls = ''; let deep = ''; let fan = ''; let api = ''; let prefix = ''; let gopkg = ''; let methods = ''; let ov = ''; let many = ''; let chain = ''; let dead = ''; const servers: Server[] = [];
 
 const HOME = resolve('test/.tmp-home-ui');                 // where the servers keep saved state during these tests (never your real one)
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -18,7 +19,7 @@ before(async () => {
   if (skip) return;
   process.env.CODEMAP_HOME = HOME; rmSync(HOME, { recursive: true, force: true });
   execSync('npx vite build viewer', { stdio: 'ignore' });              // the server serves viewer/dist
-  for (const [dir, set] of [['test/fixtures/api', (u: string) => (api = u)], ['test/fixtures/prefix', (u: string) => (prefix = u)], ['test/fixtures/gopkg', (u: string) => (gopkg = u)], ['test/fixtures/methods', (u: string) => (methods = u)], ['test/fixtures/overview', (u: string) => (ov = u)], ['test/fixtures/many', (u: string) => (many = u)], ['test/fixtures/fan', (u: string) => (fan = u)], ['test/fixtures/deep', (u: string) => (deep = u)], ['test/fixtures/calls', (u: string) => (calls = u)], ['test/fixtures/chain', (u: string) => (chain = u)]] as const) {
+  for (const [dir, set] of [['test/fixtures/api', (u: string) => (api = u)], ['test/fixtures/prefix', (u: string) => (prefix = u)], ['test/fixtures/gopkg', (u: string) => (gopkg = u)], ['test/fixtures/methods', (u: string) => (methods = u)], ['test/fixtures/overview', (u: string) => (ov = u)], ['test/fixtures/many', (u: string) => (many = u)], ['test/fixtures/fan', (u: string) => (fan = u)], ['test/fixtures/deep', (u: string) => (deep = u)], ['test/fixtures/calls', (u: string) => (calls = u)], ['test/fixtures/chain', (u: string) => (chain = u)], ['test/fixtures/dead', (u: string) => (dead = u)]] as const) {
     const { server, port } = await serve(dir, 0, {}, true);
     servers.push(server); set(`http://127.0.0.1:${port}`);
   }
@@ -296,6 +297,17 @@ test('Dragging a box toward the edge never scrolls the canvas away by itself', {
   assert.equal(await b.eval(`document.querySelectorAll('.react-flow__node').length`), 3, 'all boxes still there');
 });
 
+test('Test files are hidden in the Tree until Test files is ticked in Filters', { skip }, async () => {
+  await fresh(`${gopkg}/`, `document.querySelector('.tnode')`);
+  const has = (name: string) => b.eval<boolean>(`[...document.querySelectorAll('.tnode')].some(n => n.textContent.includes('${name}'))`);
+  assert.equal(await has('a.go'), true, 'normal files are shown');
+  assert.equal(await has('a_test.go'), false, 'test files are hidden by default');
+  assert.equal(await b.eval(`document.querySelector('.filters > button').textContent.trim()`), '⚙ Filters', 'hiding tests is the default, so it is not counted');
+  await b.click('.filters > button'); await b.click('.filters label.opt', 'Test files');
+  await b.waitFor(`[...document.querySelectorAll('.tnode')].some(n => n.textContent.includes('a_test.go'))`);
+  await b.waitFor(`/Filters \\(1\\)/.test(document.querySelector('.filters > button').textContent)`);
+});
+
 test('Text size (Cozy / Compact) lives in Filters, not the top bar, and still switches the size', { skip }, async () => {
   await fresh(`${prefix}/`, `document.querySelector('.tnode')`);
   assert.equal(await b.eval(`document.querySelector('nav .density-btn') === null`), true, 'no size button in the top bar');
@@ -355,7 +367,7 @@ const edgeCount = `document.querySelectorAll('.react-flow__edge').length`;
 const minis = `document.querySelectorAll('.mini').length`;
 /** A real mouse click on the element an expression finds. It first checks the mouse can reach it (a box with pointer events switched off would pass a script click but not a person's). */
 const realClick = async (find: string) => {
-  const probe = () => b.eval<{ x: number; y: number; hit: boolean } | null>(`(() => { const e = ${find}; if (!e) return null; const r = e.getBoundingClientRect(); const x = r.x + r.width / 2, y = r.y + r.height / 2; const top = document.elementFromPoint(x, y); return { x, y, hit: !!top && (top === e || e.contains(top)) }; })()`);
+  const probe = () => b.eval<{ x: number; y: number; hit: boolean } | null>(`(() => { const e = ${find}; if (!e) return null; e.scrollIntoView({ block: "nearest" }); const r = e.getBoundingClientRect(); const x = r.x + r.width / 2, y = r.y + r.height / 2; const top = document.elementFromPoint(x, y); return { x, y, hit: !!top && (top === e || e.contains(top)) }; })()`);
   let p = await probe();
   for (let i = 0; i < 15 && p; i++) {                                                   // wait until it holds still (the camera may be gliding), like a person would
     await sleep(120);
@@ -390,15 +402,19 @@ test('Folders in Relations: the project root is one panel; click a folder chip t
   await b.waitFor(`${minis} === 23`);                                                   // one undo brings both back
 });
 
-test('Folders: no arrows until you point at a file; its arrows (and what it uses / is used by) show only while you do', { skip }, async () => {
+test('Folders: nothing is highlighted until you point at a file; then what it uses / is used by is ringed (no lines), only while you do', { skip }, async () => {
   await fresh(`${prefix}/?file=dir:py`, `document.querySelector('.mini')`);
   await b.eval(`new Promise(r => setTimeout(r, 600))`);
-  assert.equal(await b.eval(edgeCount), 0, 'calm by default');
+  const rings = `document.querySelectorAll('.mini.rel-uses, .mini.rel-usedBy, .mini.rel-both, .fchip.rel-uses, .fchip.rel-usedBy, .fchip.rel-both, .fpanel.rel-uses, .fpanel.rel-usedBy, .fpanel.rel-both').length`;
+  assert.equal(await b.eval(rings), 0, 'calm by default');
+  assert.equal(await b.eval(`!!document.querySelector('.map-legend')`), false);
   await hoverMini('main.py');
-  await b.waitFor(`${edgeCount} >= 1`);
+  await b.waitFor(`${rings} >= 1`);
+  assert.equal(await b.eval(edgeCount), 0, 'no lines on the Map');
   assert.equal(await b.eval(`[...document.querySelectorAll('.mini')].every(n => getComputedStyle(n).opacity === '1')`), true, 'no file box dims while you point at one (that made the page flicker)');
+  assert.match(await b.eval<string>(`document.querySelector('.map-legend').innerText`), /uses[\s\S]*used by[\s\S]*both/);
   await unhover();
-  await b.waitFor(`${edgeCount} === 0`);
+  await b.waitFor(`${rings} === 0`);
 });
 
 test('Clear all (🧹) works on the page you are on: Files clears the full boxes only, the Map goes back to the top panel only', { skip }, async () => {
@@ -433,8 +449,59 @@ test('A </> button on every box opens the whole file in the code drawer (and say
   const { server, port } = await serve('test/.tmp-cap/long', 0, {}, true); servers.push(server);
   await fresh(`http://127.0.0.1:${port}/?file=file:big.py`, `document.querySelector('.card')`);
   await b.click('.card .codebtn-head');
-  await b.waitFor(`document.querySelector('.drawer .code-note')`);
-  assert.match(await b.eval<string>(`document.querySelector('.drawer .code-note').innerText`), /first 400 of 450 lines/);
+  await b.waitFor(`document.querySelectorAll('.drawer .ln').length === 450`);
+  assert.equal(await b.eval(`document.querySelector('.drawer .code-note') === null`), true, 'no "first 400 lines" cut any more: the whole file is there');
+  assert.match(await b.eval<string>(`document.querySelector('.drawer .dbody h4').innerText`), /the whole file, 450 lines/);
+});
+
+test('Code drawer: a file over the size limit says it is too big to show here (with its size and the way out), not a vague "couldn\'t read"', { skip }, async () => {
+  rmSync('test/.tmp-cap', { recursive: true, force: true }); mkdirSync('test/.tmp-cap/toobig', { recursive: true });
+  writeFileSync('test/.tmp-cap/toobig/f.py', 'x = 1\n');
+  const { server, port } = await serve('test/.tmp-cap/toobig', 0, { maxFileKB: 20 }, true); servers.push(server);
+  await fresh(`http://127.0.0.1:${port}/?file=file:f.py`, `document.querySelector('.card')`);
+  writeFileSync('test/.tmp-cap/toobig/f.py', 'x = 1\n'.repeat(8000));                      // it grows past the limit after CodeMap has read it
+  await realClick(`document.querySelector('.card .codebtn-head')`);
+  await b.waitFor(`document.querySelector('.drawer .code-problem')`);
+  const text = await b.eval<string>(`document.querySelector('.drawer .code-problem').innerText`);
+  assert.match(text, /This file is 47 KB, too big to show here \(files up to 20 KB are shown in full\)/);
+  assert.match(text, /Open it in your editor/); assert.match(text, /--max-file-kb/);
+  assert.equal(/press the Sync/.test(text), false, 'not the misleading "moved or renamed" message');
+  assert.match(await b.eval<string>(`document.querySelector('.drawer .code-problem a').href`), /^vscode:\/\/file\/.*f\.py$/);
+});
+
+test('Code drawer: a long file is read in full and drawn lazily; the whole file is reachable, the function you asked about is marked and in view', { skip }, async () => {
+  rmSync('test/.tmp-cap', { recursive: true, force: true }); mkdirSync('test/.tmp-cap/huge', { recursive: true });
+  const lines: string[] = [];
+  for (let i = 0; i < 3000; i++) lines.push(i === 1500 ? 'def target(x):' : i === 1501 || i === 1502 ? `    return x + ${i}` : `# filler line ${i}`);
+  writeFileSync('test/.tmp-cap/huge/big.py', lines.join('\n') + '\n');
+  const { server, port } = await serve('test/.tmp-cap/huge', 0, {}, true); servers.push(server);
+  await fresh(`http://127.0.0.1:${port}/?file=file:big.py`, `document.querySelector('.card')`);
+  // 1. a function: just it first, then "Show the whole file" reads everything
+  await b.click('.filters > button'); await b.click('.opt', 'Defined here'); await b.click('.filters > button');          // (a function nothing uses is listed under "Defined here")
+  await b.eval(`document.querySelectorAll('.card .toggle').forEach(e => e.click()); 0`);
+  await b.waitFor(`document.querySelector('.card .row.def .codebtn')`);
+  await realClick(`document.querySelector('.card .row.def .codebtn')`);
+  await b.waitFor(`document.querySelector('.drawer .dactions')`);
+  assert.ok(await b.eval<number>(`document.querySelectorAll('.drawer .ln').length`) < 10, 'a function shows only its own lines');
+  await realClick(`[...document.querySelectorAll('.drawer footer .chip-link')].find(x => /whole file/.test(x.textContent))`);
+  await b.waitFor(`document.querySelector('.drawer .code.virtual')`);
+  assert.match(await b.eval<string>(`document.querySelector('.drawer .dbody h4').innerText`), /the whole file, 3,000 lines/);
+  assert.ok(await b.eval<number>(`document.querySelectorAll('.drawer .ln').length`) < 300, 'only the lines on screen are drawn');
+  assert.equal(await b.eval(`document.querySelector('.drawer .ln.mark .no') !== null`), true, 'the function is marked');
+  const first = await b.eval<number>(`Number(document.querySelector('.drawer .code.virtual .ln .no').textContent)`);
+  assert.ok(first > 1400 && first < 1510, `it opens at the function, not at the top (first drawn line ${first})`);
+  // 2. scroll to the very end: the last line is there; and to the top: line 1
+  await b.eval(`(() => { const c = document.querySelector('.drawer .code.virtual'); c.scrollTop = c.scrollHeight; })()`);
+  await b.waitFor(`[...document.querySelectorAll('.drawer .ln .no')].some(x => x.textContent === '3000')`);
+  await b.eval(`document.querySelector('.drawer .code.virtual').scrollTop = 0`);
+  await b.waitFor(`[...document.querySelectorAll('.drawer .ln .no')].some(x => x.textContent === '1')`);
+  // 3. a file opened with </> is the whole file too
+  await b.key('Escape');
+  await b.waitFor(`!document.querySelector('.drawer')`);
+  await realClick(`document.querySelector('.card .codebtn-head')`);
+  await b.waitFor(`document.querySelector('.drawer .code.virtual')`);
+  assert.match(await b.eval<string>(`document.querySelector('.drawer .dbody h4').innerText`), /the whole file, 3,000 lines/);
+  assert.equal(await b.eval(`document.querySelector('.drawer .code-note') === null`), true);
 });
 
 // ---------- Impact: what breaks / how A reaches B ----------
@@ -592,6 +659,7 @@ test('Back on the toolbar climbs one level in a folder view: Files -> Map -> Tre
   assert.match(await activeTab(), /Tree/);
 });
 
+
 test('Folders: after "open all folders" the same button says "close all folders" and closes them again', { skip }, async () => {
   await fresh(`${deep}/?file=dir:.`, `document.querySelector('.fpanel')`);
   const btn = `[...document.querySelectorAll('.fpanel')][0].querySelector('.fbtn[title$="inside this one"]')`;   // (its label flips between open and close)
@@ -622,7 +690,7 @@ test('Folders: Map and Files are two pages; clicking a small file box opens its 
   await b.click('.pageswitch button', 'Map');
   await b.waitFor(`${minis} === ${before}`);
   assert.equal(await b.eval(`document.querySelectorAll('.mini.opened').length`), 1, 'the small box is marked as open');
-  await b.waitFor(`${edgeCount} >= 1`);                                                 // and keeps its arrows on
+  await b.waitFor(`document.querySelectorAll('.mini.rel-uses, .mini.rel-usedBy, .mini.rel-both, .fchip.rel-uses, .fchip.rel-usedBy, .fchip.rel-both, .fpanel.rel-uses, .fpanel.rel-usedBy, .fpanel.rel-both').length >= 1`);          // and keeps its highlight on
   assert.equal(await b.eval(fileNodes), 0, 'no full boxes on the Map: nothing can overlap');
   await b.click('.canvas-tools .undo');                                                 // the undo reverses the opening
   await b.waitFor(`document.querySelectorAll('.mini.opened').length === 0`);
@@ -666,7 +734,9 @@ test('"open all" on a box is greyed out (with a reason) when the file uses nothi
   assert.equal(await b.eval(`[...document.querySelectorAll('.card .open-all')].find(x => x.textContent === 'open all').disabled`), true);
   assert.match(await b.eval<string>(`[...document.querySelectorAll('.card .open-all')].find(x => x.textContent === 'open all').title`), /Nothing to open/);
   await fresh(`${fan}/?file=file:hub.py`, `document.querySelector('.card')`);
-  assert.equal(await b.eval(`[...document.querySelectorAll('.card .open-all')].find(x => x.textContent === 'open all').disabled`), false);
+  assert.equal(await b.eval(`[...document.querySelectorAll('.card .open-all')].find(x => x.textContent.startsWith('open all')).disabled`), false);
+  assert.equal(await b.eval(`[...document.querySelectorAll('.card .open-all')].find(x => x.textContent.startsWith('open all')).textContent`), 'open all (15)', 'it says how many files it will open');
+  assert.match(await b.eval<string>(`[...document.querySelectorAll('.card .open-all')].find(x => x.textContent.startsWith('open all')).title`), /Open the 15 files/);
 });
 
 test('Folders: the folder view survives a trip to another tab (and its boxes still react to the mouse)', { skip }, async () => {
@@ -680,7 +750,7 @@ test('Folders: the folder view survives a trip to another tab (and its boxes sti
   await b.waitFor(`document.querySelectorAll('.fpanel').length === 2 && ${minis} === ${count}`);
   await b.eval(`new Promise(r => setTimeout(r, 900))`);
   await hoverMini('main.py');
-  await b.waitFor(`${edgeCount} >= 1`);                                                 // fresh handlers, not the old canvas's
+  await b.waitFor(`document.querySelectorAll('.mini.rel-uses, .mini.rel-usedBy, .mini.rel-both, .fchip.rel-uses, .fchip.rel-usedBy, .fchip.rel-both, .fpanel.rel-uses, .fpanel.rel-usedBy, .fpanel.rel-both').length >= 1`);          // fresh handlers, not the old canvas's
 });
 
 test('Tree: hovering a folder offers "Open this folder in Relations" without also opening or closing it', { skip }, async () => {
@@ -756,6 +826,35 @@ test('The Tree opens centred in the window (not pushed into a corner), also afte
   await b.goto(`${api}/`, `document.querySelector('.tnode')`);                         // a plain reload
   await b.eval(`new Promise(r => setTimeout(r, 300))`);
   await centred();
+});
+
+test('Impact leaves out test files (with a 5 second note you can close) until Test files is ticked in Filters', { skip }, async () => {
+  await fresh(`${dead}/`, `document.querySelector('.tnode')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    await b.type('.search input', 'blast used.py');
+    await b.waitFor(`document.querySelector('.results .hit.ask')`); await b.key('Enter');
+    await b.waitFor(`document.querySelector('.impact-banner') && document.querySelector('.inode.k-target')`);
+    const labels = () => b.eval<string>(`[...document.querySelectorAll('.inode')].map(n => n.textContent).join(' | ')`);
+    assert.match(await labels(), /main\.py/, 'real users are shown');
+    assert.doesNotMatch(await labels(), /test_used|test_helper/, 'test files are left out');
+    const note = await b.eval<{ text: string; clear: boolean }>(`(() => { const n = document.querySelector('.impact-note'), a = document.querySelector('.impact-banner').getBoundingClientRect(), r = n.getBoundingClientRect(); return { text: n.textContent, clear: r.top >= a.bottom - 1 }; })()`);
+    assert.match(note.text, /Test files are hidden by default\. Enable in Filters to see them too\./);
+    assert.equal(note.clear, true, 'the note sits below the banner, not over it');
+    await b.click('.impact-note button');
+    await b.waitFor(`!document.querySelector('.impact-note')`);
+    await b.click('.filters > button'); await b.click('.filters label.opt', 'Test files');
+    await b.waitFor(`/test_used|test_helper/.test([...document.querySelectorAll('.inode')].map(n => n.textContent).join(' | '))`);
+  } finally { await b.emulate([]); }
+});
+
+test('The note on the Impact page goes away by itself after about 5 seconds', { skip }, async () => {
+  await fresh(`${dead}/`, `document.querySelector('.tnode')`);
+  await b.type('.search input', 'blast used.py');
+  await b.waitFor(`document.querySelector('.results .hit.ask')`); await b.key('Enter');
+  await b.waitFor(`document.querySelector('.impact-note')`);
+  await b.eval(`new Promise(r => setTimeout(r, 5600))`);
+  assert.equal(await b.eval(`document.querySelector('.impact-note') === null`), true);
 });
 
 test('Search box questions: "blast X" opens the Impact page straight away, and the page is still there after a visit to another tab', { skip }, async () => {
@@ -1013,6 +1112,380 @@ test('The grey hint in the search box rotates through different things to try, a
   assert.ok([...seen].every(h => /^Press \//.test(h)));
 });
 
+test('Search box: typing the first letters of a command suggests it, and a typed "/" in front does not matter', { skip }, async () => {
+  await fresh(`${calls}/`, `document.querySelector('.tnode')`);
+  await b.type('.search input', '/mi');
+  await b.waitFor(`document.querySelector('.results .hit.cmd')`);
+  assert.match(await b.eval<string>(`document.querySelector('.results .hit.cmd').innerText`), /missing[\s\S]*do not exist/);
+  await b.key('Enter');                                                                  // takes the suggestion: the box now says "missing" and its answer shows
+  await b.waitFor(`document.querySelector('.search input').value === 'missing' && /Nothing used-but-missing|used but not there/.test(document.querySelector('.results')?.innerText ?? '')`);
+});
+
+test('Search box: a lone "/" (or a focused empty box) shows the six commands, then one example of a file, a function and an endpoint; no folders', { skip }, async () => {
+  await fresh(`${calls}/`, `document.querySelector('.tnode')`);
+  await realClick(`document.querySelector('.search input')`);
+  await b.waitFor(`document.querySelector('.results.menu')`);
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.results.menu .hit.cmd .lab')].map(x => x.textContent)`), ['blast name', 'dead', 'missing', 'path a b', 'error', 'ai']);
+  const eg = await b.eval<string[]>(`[...document.querySelectorAll('.results.menu .hit.eg .sub')].map(x => x.textContent.split(' · ')[0])`);
+  assert.deepEqual(eg, ['file', 'function', 'endpoint'], 'one of each, no folder');
+  await b.type('.search input', '/');                                                    // typing the slash gives the same menu
+  await b.waitFor(`document.querySelectorAll('.results.menu .hit').length === 9`);
+  // a command with a name puts the word in the box; one without runs it
+  await realClick(`[...document.querySelectorAll('.results.menu .hit.cmd')].find(x => x.querySelector('.lab').textContent === 'dead')`);
+  await b.waitFor(`document.querySelector('.search input').value === 'dead' && /nothing seems to use|Nothing found/.test(document.querySelector('.results')?.innerText ?? '')`);
+});
+
+test('Search box: the error command opens the Error page; an example row opens that thing', { skip }, async () => {
+  await fresh(`${calls}/`, `document.querySelector('.tnode')`);
+  await realClick(`document.querySelector('.search input')`);
+  await b.waitFor(`document.querySelector('.results.menu')`);
+  await realClick(`[...document.querySelectorAll('.results.menu .hit.cmd')].find(x => x.querySelector('.lab').textContent === 'error')`);
+  await b.waitFor(`document.querySelector('.err-card textarea')`);
+  await realClick(`document.querySelector('.search input')`);
+  await b.waitFor(`document.querySelector('.results.menu .hit.eg')`);
+  await realClick(`document.querySelector('.results.menu .hit.eg')`);                    // the example file opens as a box
+  await b.waitFor(`document.querySelector('.react-flow__node-file')`);
+});
+
+test('Welcome box: two items per list then "+ N more", and the commands to type, also two then "+ 4 more"', { skip }, async () => {
+  await fresh(`${api}/`, `document.querySelector('.start')`);
+  const count = (sel: string) => b.eval<number>(`document.querySelectorAll('.start ${sel}').length`);
+  assert.ok(await count('.start-btn:not(.cmd):not(.api):not(.ai)') <= 4, 'where to begin and the hubs show two each at most');
+  assert.equal(await count('.start-btn.cmd'), 2, 'two commands at first');
+  assert.equal(await count('.start-btn.ai'), 1, 'and a row for the AI panel');
+  assert.match(await b.eval<string>(`document.querySelector('.start').innerText`), /\/blast[\s\S]*what breaks if you change this file or function[\s\S]*\/dead[\s\S]*dead code/);
+  assert.ok(await b.eval<boolean>(`[...document.querySelectorAll('.start .more-btn')].some(x => x.textContent.includes('+ 4 more'))`), 'the commands list offers + 4 more');
+  await b.eval(`[...document.querySelectorAll('.start .more-btn')].find(x => x.textContent.includes('+ 4 more')).click()`);
+  await b.waitFor(`document.querySelectorAll('.start .start-btn.cmd').length === 6`);
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.start .start-btn.cmd b')].map(x => x.textContent)`), ['/blast', '/dead', '/missing', '/path', '/error', '/ai']);
+  // a command row puts the word in the search box
+  await realClick(`[...document.querySelectorAll('.start .start-btn.cmd')].find(x => x.textContent.includes('/dead'))`);
+  await b.waitFor(`!document.querySelector('.start') && document.querySelector('.search input').value === 'dead'`);
+});
+
+test('Error page is reachable even before any file is open (a button on the empty state)', { skip }, async () => {
+  await fresh(`${calls}/?tab=relations`, `document.querySelector('.msg')`);
+  await b.waitFor(`/Nothing open yet/.test(document.querySelector('.msg')?.innerText ?? '')`);
+  await realClick(`[...document.querySelectorAll('.msg button')].find(x => x.textContent.includes('Paste an error'))`);
+  await b.waitFor(`document.querySelector('.err-card textarea') && [...document.querySelectorAll('.pageswitch button')].some(x => x.textContent === 'Error')`);
+});
+
+test('Map: pointing at a file rings what it uses / is used by, with a legend, and draws no lines', { skip }, async () => {
+  await fresh(`${fan}/?file=dir:.`, `document.querySelector('.fpanel')`);
+  await b.waitFor(`document.querySelectorAll('.mini').length > 5`);
+  await b.eval(`new Promise(r => setTimeout(r, 900))`);                                  // let the camera settle before pointing
+  assert.equal(await b.eval(`!!document.querySelector('.map-legend')`), false, 'no legend while nothing is highlighted');
+  await hoverMini('hub.py');
+  await b.waitFor(`document.querySelectorAll('.mini.rel-uses').length >= 3`);
+  assert.equal(await b.eval(`document.querySelectorAll('.react-flow__edge').length`), 0, 'no lines');
+  assert.match(await b.eval<string>(`document.querySelector('.map-legend').innerText`), /uses[\s\S]*used by[\s\S]*both/);
+});
+
+test('Search: a folder result has a second action, "↗ Relations", that shows its files there (the row itself still reveals it in the Tree)', { skip }, async () => {
+  await fresh(`${deep}/`, `document.querySelector('.tnode')`);
+  await b.type('.search input', 'sub');
+  await b.waitFor(`[...document.querySelectorAll('.results .hit')].some(h => h.querySelector('.hit-go'))`);
+  assert.equal(await b.eval(`[...document.querySelectorAll('.results .hit')].filter(h => !h.querySelector('.ic').textContent.includes('📁')).every(h => !h.querySelector('.hit-go'))`), true, 'only folders have it');
+  await realClick(`document.querySelector('.results .hit-go')`);
+  await b.waitFor(`document.querySelector('.fpanel')`);
+  assert.match(await b.eval<string>(`document.querySelector('nav button.on').textContent`), /Relations/);
+});
+
+test('Impact keeps up to 3 questions open, one tab each: the same question reuses its tab, a fourth replaces the oldest, ✕ closes one', { skip }, async () => {
+  await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    const ask = async (q: string) => { await b.type('.search input', q); await b.waitFor(`document.querySelector('.results .hit.ask')`); await b.key('Enter'); await b.waitFor(`document.querySelector('.impact-banner')`); await b.eval(`new Promise(r => setTimeout(r, 300))`); };
+    const tabs = () => b.eval<string[]>(`[...document.querySelectorAll('.pageswitch .itab')].map(x => x.textContent.replace('✕', '').trim())`);
+    await ask('blast a.py#top');
+    assert.deepEqual(await tabs(), ['Impact'], 'one question: just "Impact"');
+    await ask('blast leaf');
+    assert.deepEqual(await tabs(), ['Impact · top', 'Impact · leaf']);
+    assert.match(await b.eval<string>(`document.querySelector('.pageswitch .itab.on').textContent`), /leaf/);
+    await ask('blast leaf');
+    assert.equal((await tabs()).length, 2, 'the same question shows its tab again, no new one');
+    await ask('blast mid');
+    assert.equal((await tabs()).length, 3);
+    await ask('blast other');
+    assert.deepEqual(await tabs(), ['Impact · leaf', 'Impact · mid', 'Impact · other'], 'a fourth replaces the oldest');
+    // click a tab: its question shows
+    await realClick(`[...document.querySelectorAll('.pageswitch .itab')].find(x => x.textContent.includes('leaf'))`);
+    await b.waitFor(`document.querySelector('.inode.k-target .ilab').textContent === 'leaf'`);
+    // ✕ closes just that tab
+    await realClick(`document.querySelector('.pageswitch .itab.on .x')`);
+    await b.waitFor(`document.querySelectorAll('.pageswitch .itab').length === 2`);
+    assert.equal(await b.eval(`document.querySelector('.impact-banner') !== null`), true, 'still on the Impact page, showing another tab');
+  } finally { await b.emulate([]); }
+});
+
+test('Every row in a box has a 💥 (shown when you point at the row, next to </>): one click asks "what breaks if I change this" about what the row points at', { skip }, async () => {
+  await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card .row')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    await b.eval(`new Promise(r => setTimeout(r, 700))`);                                // the box pops in first
+    assert.ok(await b.eval<number>(`document.querySelectorAll('.card .row .blastbtn').length`) >= 1, 'rows have it');
+    assert.equal(await b.eval(`getComputedStyle(document.querySelector('.card .row .blastbtn')).opacity`), '0', 'hidden until you point at the row');
+    await hoverBox('.card .row', 'mid');
+    await b.waitFor(`getComputedStyle(document.querySelector('.card .row .blastbtn')).opacity === '1'`);
+    await realClick(`document.querySelector('.card .row .blastbtn')`);
+    await b.waitFor(`document.querySelector('.impact-banner')`);
+    assert.equal(await b.eval(`document.querySelector('.inode.k-target .ilab').textContent`), 'mid', 'it asked about the function the row points at');
+    assert.match(await b.eval<string>(`document.querySelector('.pageswitch .itab.on').textContent`), /^Impact/);
+  } finally { await b.emulate([]); }
+});
+
+/** The boxes on the canvas as "name@x,y" (flow coordinates, from each box's own transform), sorted. */
+const boxes = () => b.eval<string[]>(`[...document.querySelectorAll('.react-flow__node-file')].map(n => { const m = /translate\\(([-\\d.]+)px, ([-\\d.]+)px\\)/.exec(n.style.transform); return n.querySelector('.card-head b').textContent + '@' + Math.round(m[1]) + ',' + Math.round(m[2]); }).sort()`);
+
+test('Keeping the canvas across a reload: the boxes you opened come back where you left them, with their arrows and your trail', { skip }, async () => {
+  await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    await b.click('.canvas-tools .visualize');                                            // a.py > b.py > c.py
+    await b.waitFor(`document.querySelectorAll('.react-flow__node-file').length === 3`);
+    await b.eval(`new Promise(r => setTimeout(r, 1600))`);                                // opened, tidied
+    const before = await boxes();
+    const edgesBefore = await b.eval<number>(`document.querySelectorAll('.react-flow__edge').length`);
+    assert.equal(before.length, 3);
+    await b.eval(`new Promise(r => setTimeout(r, 1500))`);                                // written to the server a moment after the last change
+    await b.goto(`${calls}/`, `document.querySelector('.tnode')`);                        // a plain reload: nothing in the address says "a.py"
+    assert.equal(await b.eval(`!!document.querySelector('.react-flow__node-file')`), false, 'still on the Tree tab');
+    await b.click('nav button', 'Relations');
+    await b.waitFor(`document.querySelectorAll('.react-flow__node-file').length === 3`);
+    assert.deepEqual(await boxes(), before, 'same boxes, same places');
+    await b.waitFor(`document.querySelectorAll('.react-flow__edge').length === ${edgesBefore}`);
+    assert.equal(await b.eval(`document.querySelectorAll('.stops .stop').length >= 1`), true, 'the trail is back');
+  } finally { await b.emulate([]); }
+});
+
+test('Keeping the canvas across a reload: folders opened on the Map come back too, and what you cleared stays cleared', { skip }, async () => {
+  await fresh(`${deep}/?file=dir:.`, `document.querySelector('.fpanel')`);
+  await clickChip('a');
+  await b.waitFor(`document.querySelectorAll('.fpanel').length === 2`);
+  await b.eval(`new Promise(r => setTimeout(r, 1800))`);
+  await b.goto(`${deep}/`, `document.querySelector('.tnode')`);
+  await b.click('nav button', 'Relations');
+  await b.waitFor(`document.querySelectorAll('.fpanel').length === 2`);
+  assert.match(await b.eval<string>(`document.querySelector('nav button.on').textContent`), /Relations/);
+  // clear: the Map goes back to one panel, and that is what is kept
+  await realClick(`document.querySelector('.vtools .clear-all')`);
+  await b.waitFor(`document.querySelectorAll('.fpanel').length === 1`);
+  await b.eval(`new Promise(r => setTimeout(r, 1800))`);
+  await b.goto(`${deep}/`, `document.querySelector('.tnode')`);
+  await b.click('nav button', 'Relations');
+  await b.waitFor(`document.querySelectorAll('.fpanel').length === 1`);
+});
+
+test('Keeping the canvas across a reload: an address that names a file wins over the kept canvas', { skip }, async () => {
+  await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+  await b.click('.canvas-tools .visualize');
+  await b.waitFor(`document.querySelectorAll('.react-flow__node-file').length === 3`);
+  await b.eval(`new Promise(r => setTimeout(r, 2200))`);
+  await b.goto(`${calls}/?file=file:c.py`, `document.querySelector('.card')`);
+  await b.eval(`new Promise(r => setTimeout(r, 600))`);
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.react-flow__node-file .card-head b')].map(x => x.textContent)`), ['c.py'], 'just the file the link names');
+});
+
+test('🤖 For AI: a button in the top bar opens a panel with copy-ready MCP setup lines (with this project\'s path), and Esc or ✕ closes it', { skip }, async () => {
+  await fresh(`${calls}/?tab=tree`, `document.querySelector('.tnode')`);
+  assert.equal(await b.eval(`document.querySelector('button.tab-ai').getAttribute('aria-label')`), 'AI');
+  assert.equal(await b.eval(`!!document.querySelector('.ai-panel')`), false);
+  await realClick(`document.querySelector('button.tab-ai')`);
+  await b.waitFor(`document.querySelector('.ai-panel .ai-map')`);
+  const text = await b.eval<string>(`document.querySelector('.ai-panel').innerText`);
+  assert.match(text, /holds no AI/); assert.match(text, /claude mcp add codemap -- codemap mcp --dir [^\n]*fixtures\/calls/);
+  assert.equal(await b.eval(`[...document.querySelectorAll('.ai-code')].length`), 3, 'Claude Code, Cursor and VS Code');
+  assert.ok(await b.eval<boolean>(`JSON.parse(document.querySelectorAll('.ai-code')[1].textContent).mcpServers.codemap.args[0] === 'mcp'`), 'the Cursor line is valid JSON');
+  assert.ok(await b.eval<boolean>(`JSON.parse(document.querySelectorAll('.ai-code')[2].textContent).servers.codemap.type === 'stdio'`), 'and so is the VS Code one');
+  assert.match(text, /11 tools/);
+  await b.key('Escape');
+  await b.waitFor(`!document.querySelector('.ai-panel')`);
+  await realClick(`document.querySelector('button.tab-ai')`);
+  await b.waitFor(`document.querySelector('.ai-panel')`);
+  await realClick(`document.querySelector('.ai-panel .start-x')`);
+  await b.waitFor(`!document.querySelector('.ai-panel')`);
+});
+
+test('🤖 For AI: the project map preview follows the size you pick, and the AGENTS.md / CLAUDE.md status is shown (the page only copies, it never writes)', { skip }, async () => {
+  await fresh(`${deep}/?tab=tree`, `document.querySelector('.tnode')`);
+  await realClick(`document.querySelector('button.tab-ai')`);
+  await b.waitFor(`document.querySelector('.ai-map')`);
+  assert.match(await b.eval<string>(`document.querySelector('.ai-map').innerText`), /^## Project map: deep/);
+  const tokens = () => b.eval<number>(`Number(/about (\\d+) tokens/.exec(document.querySelector('.ai-sizes').innerText)[1])`);
+  const normal = await tokens();
+  await realClick(`[...document.querySelectorAll('.ai-chip')].find(x => x.textContent === 'Small')`);
+  await b.waitFor(`document.querySelector('.ai-chip.on').textContent === 'Small'`);
+  assert.ok((await tokens()) <= normal, 'a smaller size is not bigger');
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.ai-files li')].map(x => x.textContent)`), ['No AGENTS.md yet.', 'No CLAUDE.md yet.']);
+  assert.match(await b.eval<string>(`document.querySelector('.ai-panel').innerText`), /codemap context --write AGENTS\.md/);
+  assert.ok(await b.eval<boolean>(`[...document.querySelectorAll('.ai-copy')].some(x => x.textContent === 'Copy the map') && [...document.querySelectorAll('.ai-copy')].some(x => x.textContent === 'Download .md')`));
+});
+
+test('🤖 For AI: the Welcome box has a row for it, and the ai command in the search box opens it', { skip }, async () => {
+  await fresh(`${api}/`, `document.querySelector('.start')`);
+  await realClick(`document.querySelector('.start .start-btn.ai')`);
+  await b.waitFor(`document.querySelector('.ai-panel') && !document.querySelector('.start:not(.ai-panel)')`);
+  await b.key('Escape');
+  await b.waitFor(`!document.querySelector('.ai-panel')`);
+  await realClick(`document.querySelector('.search input')`);
+  await b.waitFor(`document.querySelector('.results.menu')`);
+  await realClick(`[...document.querySelectorAll('.results.menu .hit.cmd')].find(x => x.querySelector('.lab').textContent === 'ai')`);
+  await b.waitFor(`document.querySelector('.ai-panel')`);
+});
+
+/** A small repository with a symlink and a secret file in it, as a bare repo to fetch over file:// (tests only). */
+function localRepo(name: string): string {
+  const root = resolve('test/.tmp-cap/repos'), work = `${root}/w-${name}`, bare = `${root}/${name}.git`;
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, env, encoding: 'utf8' });
+  mkdirSync(`${work}/api`, { recursive: true });
+  writeFileSync(`${work}/app.py`, 'from api.util import helper\n\ndef serve():\n    return helper()\n'); writeFileSync(`${work}/api/util.py`, 'def helper():\n    return 1\n');
+  writeFileSync(`${work}/.env`, 'SECRET=1\n'); symlinkSync('/etc/passwd', `${work}/leak.py`);
+  git(work, 'init', '-q', '-b', 'main'); git(work, 'add', '-A'); git(work, 'commit', '-q', '-m', 'x'); git(root, 'clone', '-q', '--bare', work, bare);
+  return `file://${bare}`;
+}
+
+test('📂 Open: the button opens a dialog that refuses unsafe links with a reason, and explains that nothing from a repository is run', { skip }, async () => {
+  await fresh(`${calls}/?tab=tree`, `document.querySelector('.tnode')`);
+  assert.equal(await b.eval(`document.querySelector('button.tab-open').getAttribute('aria-label')`), 'Git');
+  await realClick(`document.querySelector('button.tab-open')`);
+  await b.waitFor(`document.querySelector('.repo-dialog .repo-url')`);
+  assert.equal(await b.eval(`/runs nothing/.test(document.querySelector('.repo-dialog').innerText)`), false);   // hidden until the Note is clicked
+  await realClick(`document.querySelector('.repo-dialog summary')`);
+  assert.match(await b.eval<string>(`document.querySelector('.repo-dialog').innerText`), /runs nothing from it[\s\S]*Only https and ssh links[\s\S]*git clone/);
+  for (const [link, reason] of [['ext::sh -c "touch /tmp/x"', /does not look like a link|Only https and ssh/], ['http://github.com/o/r', /Only https and ssh/], ['/etc/passwd', /folder path|does not look like a link/], ['https://bitbucket.org/o/r/pull-requests/5', /Bitbucket is not supported/]] as const) {
+    await b.eval(`(() => { const i = document.querySelector('.repo-url'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(i, ${JSON.stringify(link)}); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await b.eval(`document.querySelector('.repo-go').click()`);
+    await b.waitFor(`document.querySelector('.repo-dialog .ai-err')`);
+    assert.match(await b.eval<string>(`document.querySelector('.repo-dialog .ai-err').innerText`), reason, link);
+  }
+  await b.key('Escape'); await b.waitFor(`!document.querySelector('.repo-dialog')`);
+});
+
+test('📂 Open: a pasted link becomes "Open this repository", downloads safely, and opens in its own viewer with a badge; the copy is listed and can be removed', { skip }, async () => {
+  process.env.CODEMAP_ALLOW_LOCAL_REPOS = '1';
+  try {
+    rmSync('test/.tmp-cap/repos', { recursive: true, force: true }); mkdirSync('test/.tmp-cap/repos', { recursive: true });
+    const link = localRepo('demo-app');
+    await fresh(`${calls}/?tab=tree`, `document.querySelector('.tnode')`);
+    // a real-looking link typed or pasted into the search box is offered as "Open this repository" (and a normal search is left alone)
+    await b.type('.search input', 'https://github.com/owner/repo');
+    await b.waitFor(`document.querySelector('.results .hit.ask')`);
+    assert.match(await b.eval<string>(`document.querySelector('.results .hit.ask').innerText`), /Open this repository[\s\S]*github\.com\/owner\/repo[\s\S]*nothing from it is run/);
+    await b.key('Escape');
+    // the download itself, through the dialog, with a local repository (file:// links exist for the tests only)
+    await realClick(`document.querySelector('button.tab-open')`);
+    await b.waitFor(`document.querySelector('.repo-dialog .repo-url')`);
+    await b.type('.repo-url', link);
+    await b.eval(`document.querySelector('.repo-go').click()`);
+    await b.waitFor(`document.querySelector('.repo-dialog .repo-job.ready, .repo-dialog .repo-job.error')`, 30000);
+    assert.equal(await b.eval(`!!document.querySelector('.repo-job.ready')`), true, await b.eval<string>(`document.querySelector('.repo-job').innerText`));
+    const href = await b.eval<string>(`document.querySelector('.repo-open').href`);
+    assert.match(href, /^http:\/\/localhost:\d+\/$/);
+    assert.match(await b.eval<string>(`document.querySelector('.repo-recent').innerText`), /demo-app[\s\S]*2 files/);
+    // the viewer of the downloaded copy: only the two plain code files; the symlink and the secret are not there; the badge says where it came from
+    await b.goto(href, `document.querySelector('.tnode')`);
+    await b.waitFor(`document.querySelector('.prog .pname')`);
+    assert.equal(await b.eval(`document.querySelector('.prog .pname').textContent`), '🌐 demo-app');
+    assert.match(await b.eval<string>(`document.querySelector('.prog').title`), /commit [0-9a-f]{8}[\s\S]*Sync fetches the latest/);
+    assert.match(await b.eval<string>(`document.querySelector('.prog .num').textContent`), /0 \/ 2/);
+    assert.equal(await b.eval(`document.title`), 'CodeMap · demo-app');                                          // not the cache folder's name ("tree")
+    assert.equal(await b.eval(`document.querySelector('.start h2 .pn')?.textContent`), 'demo-app');
+    // remove the copy from the list (back on the first page)
+    await b.goto(`${calls}/?tab=tree`, `document.querySelector('.tnode')`);
+    await realClick(`document.querySelector('button.tab-open')`);
+    await b.waitFor(`document.querySelector('.repo-recent li')`);
+    await realClick(`document.querySelector('.repo-recent li .linklike')`);
+    await b.waitFor(`!document.querySelector('.repo-recent')`);
+  } finally { delete process.env.CODEMAP_ALLOW_LOCAL_REPOS; }
+});
+
+test('📂 Open: the Welcome box has a row for it', { skip }, async () => {
+  await fresh(`${api}/`, `document.querySelector('.start')`);
+  await realClick(`document.querySelector('.start .start-btn.repo')`);
+  await b.waitFor(`document.querySelector('.repo-dialog') && !document.querySelector('.start:not(.repo-dialog)')`);
+});
+
+/** A git repository with a realistic change (edit, add, remove, rename, a new endpoint, a shell call, uncommitted work), to see in the page. */
+function changeRepo(): string {
+  const d = resolve('test/.tmp-cap/changes-repo');
+  rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true });
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: d, env, encoding: 'utf8' });
+  const put = (rel: string, text: string) => { mkdirSync(join(d, rel, '..'), { recursive: true }); writeFileSync(join(d, rel), text); };
+  git('init', '-q', '-b', 'main');
+  put('app/main.py', 'from lib.util import helper, gone_fn\n\n\ndef run():\n    helper()\n    gone_fn()\n'); put('lib/util.py', 'def helper():\n    return 1\n\n\ndef gone_fn():\n    return 2\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'base'); git('checkout', '-q', '-b', 'feature');
+  put('lib/util.py', 'def helper():\n    return 10\n\n\ndef new_fn():\n    return 4\n');
+  put('web/api.py', 'import subprocess\nfrom fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get("/new")\ndef handler():\n    subprocess.run(["ls"])\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'feature'); put('lib/extra.py', 'def extra():\n    return 5\n');
+  return d;
+}
+
+test('🔀 Changes: a button opens a panel with what the change did, and the Tree colours new and edited files (and folders that hold a change)', { skip }, async () => {
+  const { server, port } = await serve(changeRepo(), 0, {}, true); servers.push(server);
+  await fresh(`http://127.0.0.1:${port}/?tab=tree`, `document.querySelector('.tnode')`);
+  assert.equal(await b.eval(`document.querySelector('button.tab-changes').getAttribute('aria-label')`), 'Diff');
+  assert.equal(await b.eval(`document.querySelectorAll('.chg-ring').length`), 0, 'nothing is coloured until you ask');
+  await realClick(`document.querySelector('button.tab-changes')`);
+  await b.waitFor(`document.querySelector('.changes-panel .chg-table') || document.querySelector('.changes-panel .ai-err')`, 30000);
+  const text = await b.eval<string>(`document.querySelector('.changes-panel').innerText`);
+  assert.match(text, /main \(where this branch started\) → working tree/);
+  assert.match(text, /Files\s+2 new · 0 removed · 1 edited/); assert.match(text, /Functions and classes\s+3 added · 1 removed · 1 edited/); assert.match(text, /API endpoints\s+1 new/); assert.match(text, /Broken by this change\s+1/);
+  assert.match(text, /an import of a name that does not exist[\s\S]*new shell or process call/);
+  // the Tree: new files green, edited orange, folders that hold a change get a dot
+  assert.equal(await b.eval(`document.querySelectorAll('.chg-ring.added').length`), 2, 'extra.py and web/api.py');
+  assert.equal(await b.eval(`document.querySelectorAll('.chg-ring.edited').length`), 1, 'lib/util.py');
+  assert.ok(await b.eval<number>(`document.querySelectorAll('.chg-dot').length`) >= 2, 'the folders lib and web hold changes');
+  // the overlay can be switched off, and back on
+  await realClick(`document.querySelector('.chg-overlay input')`);
+  await b.waitFor(`document.querySelectorAll('.chg-ring').length === 0`);
+  await realClick(`document.querySelector('.chg-overlay input')`);
+  await b.waitFor(`document.querySelectorAll('.chg-ring').length === 3`);
+});
+
+test('🔀 Changes: opening a changed file shows an EDITED / NEW badge and stripes on the functions that changed; 💥 on an edited function shows what it could break', { skip }, async () => {
+  const { server, port } = await serve(changeRepo(), 0, {}, true); servers.push(server);
+  await b.emulate([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  try {
+    await fresh(`http://127.0.0.1:${port}/?file=file:lib/util.py`, `document.querySelector('.card')`);
+    await realClick(`document.querySelector('button.tab-changes')`);
+    await b.waitFor(`document.querySelector('.changes-panel .chg-table')`, 30000);
+    await b.waitFor(`document.querySelector('.card .chg-badge')`);
+    assert.equal(await b.eval(`document.querySelector('.card .chg-badge').textContent`), 'EDITED');
+    await b.click('.filters > button'); await b.click('.opt', 'Defined here'); await b.click('.filters > button');
+    await b.eval(`document.querySelectorAll('.card .toggle').forEach(e => e.click()); 0`);
+    await b.waitFor(`document.querySelectorAll('.card .row.def').length === 2`);
+    assert.deepEqual(await b.eval(`[...document.querySelectorAll('.card .row.def')].map(r => r.className.match(/chg-(edited|added)/)?.[1] ?? '-')`), ['edited', 'added'], 'helper was edited, new_fn is new');
+    // "What the edits could break": 💥 opens the Impact page for that function
+    await b.waitFor(`document.querySelector('.changes-panel .chg-blast')`);
+    await realClick(`document.querySelector('.changes-panel .chg-blast')`);
+    await b.waitFor(`document.querySelector('.impact-banner')`);
+    assert.equal(await b.eval(`document.querySelector('.inode.k-target .ilab').textContent`), 'helper');
+  } finally { await b.emulate([]); }
+});
+
+test('🔀 Changes: a revision CodeMap does not know, or a folder that is not a git repository, gets a plain explanation', { skip }, async () => {
+  const { server, port } = await serve(changeRepo(), 0, {}, true); servers.push(server);
+  await fresh(`http://127.0.0.1:${port}/?tab=tree`, `document.querySelector('.tnode')`);
+  await realClick(`document.querySelector('button.tab-changes')`);
+  await b.waitFor(`document.querySelector('.changes-panel .chg-table')`, 30000);
+  await b.eval(`(() => { const i = document.querySelector('.chg-base input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'no-such-branch'); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await b.eval(`document.querySelector('.chg-base button').click()`);
+  await b.waitFor(`document.querySelector('.changes-panel .ai-err')`);
+  assert.match(await b.eval<string>(`document.querySelector('.changes-panel .ai-err').innerText`), /does not know "no-such-branch"/);
+  assert.equal(await b.eval(`document.querySelectorAll('.chg-ring').length`), 0, 'a failed comparison colours nothing');
+  const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
+  const plain = mkdtempSync(`${tmpdir()}/cm-plain-`); writeFileSync(`${plain}/a.py`, 'x = 1\n');
+  const s2 = await serve(plain, 0, {}, true); servers.push(s2.server);
+  try {
+    await fresh(`http://127.0.0.1:${s2.port}/?tab=tree`, `document.querySelector('.tnode')`);
+    await realClick(`document.querySelector('button.tab-changes')`);
+    await b.waitFor(`document.querySelector('.changes-panel .ai-err')`, 20000);
+    assert.match(await b.eval<string>(`document.querySelector('.changes-panel .ai-err').innerText`), /not inside a git repository/);
+  } finally { rmSync(plain, { recursive: true, force: true }); }
+});
+
 test('Back arrow: sits on the canvas toolbar (a floating arrow on other tabs), goes back through tabs; the browser Back does the same', { skip }, async () => {
   await fresh(`${prefix}/`, `document.querySelector('.tnode')`);
   const back = `document.querySelector('button.back')`;
@@ -1104,7 +1577,7 @@ test('Visualize all opens everything the boxes use and tidies it, as ONE undo st
 test('"open all" turns into a disabled "✓ all open" once everything the box uses is on the canvas', { skip }, async () => {
   await fresh(`${chain}/?file=file:c1.py`, `document.querySelector('.card')`);
   const btn = `[...document.querySelectorAll('.react-flow__node')].find(n => n.querySelector('.card-head b').textContent === 'c1.py').querySelector('.card-head .open-all:not(.codebtn-head):not(.close)')`;
-  assert.equal(await b.eval(`${btn}.textContent`), 'open all');
+  assert.equal(await b.eval(`${btn}.textContent`), 'open all (1)');
   await b.eval(`${btn}.click()`);
   await b.waitFor(`document.querySelectorAll('.react-flow__node').length === 2`);
   await b.waitFor(`${btn}.textContent === '✓ all open'`);
@@ -1221,16 +1694,16 @@ test('Start here: the starting-file button opens that file in Relations and the 
   assert.equal(await b.eval(`!!document.querySelector('.start')`), false, 'stays closed once you have used it');
 });
 
-test('Start here: "Explore on my own" is remembered for the project, and 🏠 Home brings it back', { skip }, async () => {
+test('Start here: "Explore on my own" closes it until the next reload, and 🏠 Home brings it back', { skip }, async () => {
   await fresh(`${api}/`, `document.querySelector('.start')`);
   await b.click('.start-own');
   await b.waitFor(`!document.querySelector('.start')`);
   await sleep(500);
-  await b.goto(`${api}/`);                                                                // reload: still closed
-  await b.eval(`new Promise(r => setTimeout(r, 500))`);
-  assert.equal(await b.eval(`!!document.querySelector('.start')`), false);
-  await b.click('nav button', '🏠');
+  await b.click('nav button', '🏠');                                                       // Home brings it back
   await b.waitFor(`document.querySelector('.start')`);
+  await b.click('.start-own');
+  await b.waitFor(`!document.querySelector('.start')`);
+  await b.goto(`${api}/`, `document.querySelector('.start')`);                           // a reload shows it again
 });
 
 test('Start here: not shown when a link already points somewhere (deep links, ?tab=)', { skip }, async () => {
@@ -1620,7 +2093,7 @@ test('Saved state: what older versions kept in the browser is imported once, not
   await b.goto(`${ov}/`, `document.querySelector('.prog')`);
   await b.waitFor(`${pill}.includes('2 / 7')`);
   assert.equal(await b.eval(`document.querySelector('.colour-btn').dataset.mode`), 'file');
-  assert.equal(await b.eval(`!!document.querySelector('.start')`), false, 'the Start card stays dismissed');
+  assert.equal(await b.eval(`!!document.querySelector('.start')`), true, 'the Welcome box comes with every load, even if an older version had it closed');
   await sleep(500);
   const saved = (await (await fetch(`${ov}/state`)).json()) as any;                      // now it lives on the server
   assert.deepEqual(saved.project.explored.sort(), ['file:js/app.js', 'file:js/util.js']);
@@ -1633,11 +2106,99 @@ test('Tidy up, Clear all and colours are emoji buttons whose tooltips say what t
   const tidy = await info('.tidy'), clear = await info('.clear-all');
   assert.equal(tidy.text, '✨'); assert.equal(tidy.title, 'Tidy up'); assert.equal(tidy.label, 'Tidy up');
   assert.equal(clear.text, '🧹'); assert.equal(clear.title, 'Clear all'); assert.equal(clear.label, 'Clear all');
-  // colours: the tooltip describes the current mode and what a click does, and follows the state
+  // colours: one fixed tooltip; the mode is on data-mode
   assert.equal((await info('.colour-btn')).text, '🎨');
-  assert.match((await info('.colour-btn')).title, /one colour for each kind of file[\s\S]*Click for a different colour for every file/);
+  assert.equal((await info('.colour-btn')).title, 'Change color');
   await b.click('.colour-btn');
-  await b.waitFor(`document.querySelector('.colour-btn').title.startsWith('Colours: a different colour for every file')`);
+  await b.waitFor(`document.querySelector('.colour-btn').dataset.mode === 'file'`);
   // no words left in the header buttons that used to have them
   assert.equal(await b.eval(`/by type|per file|Tidy up|Clear all/.test([...document.querySelectorAll('nav button, .canvas-bar .tool')].map(x => x.textContent).join(' '))`), false);
+});
+
+test('AI, Diff and Git panels never stack: opening one closes the others', { skip }, async () => {
+  await fresh(`${prefix}/`, `document.querySelector('button.tab-ai')`);
+  const open = () => b.eval<string[]>(`['.ai-panel', '.changes-panel', '.repo-dialog'].filter(s => document.querySelector(s))`);
+  await realClick(`document.querySelector('button.tab-open')`);
+  await b.waitFor(`document.querySelector('.repo-dialog')`);
+  await realClick(`document.querySelector('button.tab-ai')`);
+  await b.waitFor(`document.querySelector('.ai-panel')`);
+  assert.deepEqual(await open(), ['.ai-panel']);
+  await realClick(`document.querySelector('button.tab-changes')`);
+  await b.waitFor(`document.querySelector('.changes-panel')`);
+  assert.deepEqual(await open(), ['.changes-panel']);
+  await realClick(`document.querySelector('button.tab-changes')`);               // the same button again closes it
+  await b.waitFor(`!document.querySelector('.changes-panel')`);
+  assert.deepEqual(await open(), []);
+});
+
+test('🔀 Pull request: a pasted request link opens in its own viewer that starts on Diff, named after the request, with the Tree coloured', { skip }, async () => {
+  process.env.CODEMAP_ALLOW_LOCAL_REPOS = '1';
+  try {
+    const root = resolve('test/.tmp-cap/repos'); rmSync(root, { recursive: true, force: true }); mkdirSync(root, { recursive: true });
+    const link = localRepo('prapp'), bare = link.replace('file://', ''), work = `${root}/w-prapp`;
+    const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+    const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, env, encoding: 'utf8' }).trim();
+    git(work, 'checkout', '-q', '-b', 'feat'); writeFileSync(`${work}/extra.py`, 'from app import serve\n\ndef added_by_pr():\n    return serve()\n');
+    writeFileSync(`${work}/api/util.py`, 'def helper():\n    return 2\n'); git(work, 'add', '-A'); git(work, 'commit', '-q', '-m', 'pr');
+    git(work, 'push', '-q', bare, 'feat'); git(bare, 'update-ref', 'refs/pull/4/head', git(work, 'rev-parse', 'HEAD'));
+    await fresh(`${calls}/?tab=tree`, `document.querySelector('.tnode')`);
+    await b.type('.search input', 'https://github.com/owner/repo/pull/4');
+    await b.waitFor(`document.querySelector('.results .hit.ask')`);
+    assert.match(await b.eval<string>(`document.querySelector('.results .hit.ask').innerText`), /Open this pull request/);
+    await b.key('Escape');
+    await realClick(`document.querySelector('button.tab-open')`);
+    await b.waitFor(`document.querySelector('.repo-dialog .repo-url')`);
+    await b.type('.repo-url', `${link}#pull/4`);
+    await b.eval(`document.querySelector('.repo-go').click()`);
+    await b.waitFor(`document.querySelector('.repo-dialog .repo-job.ready, .repo-dialog .repo-job.error')`, 30000);
+    assert.equal(await b.eval(`!!document.querySelector('.repo-job.ready')`), true, await b.eval<string>(`document.querySelector('.repo-job').innerText`));
+    assert.match(await b.eval<string>(`document.querySelector('.repo-recent').innerText`), /PR #4/);
+    const href = await b.eval<string>(`document.querySelector('.repo-open').href`);
+    await b.goto(href, `document.querySelector('.tnode')`);
+    await b.waitFor(`document.querySelector('.changes-panel .chg-table')`, 30000);           // the request's changes open by themselves
+    assert.equal(await b.eval(`document.title`), 'CodeMap · prapp PR #4');
+    assert.equal(await b.eval(`document.querySelector('.prog .pname').textContent`), '🌐 prapp · PR #4');
+    assert.equal(await b.eval(`!!document.querySelector('.chg-base')`), false, 'no free "compare with" box: the base is where the request started');
+    assert.match(await b.eval<string>(`document.querySelector('.changes-panel').innerText`), /main \(where PR #4 started\)/);
+    assert.equal(await b.eval(`!!document.querySelector('.start:not(.changes-panel)')`), false, 'the Welcome box does not sit on top of it');
+    assert.ok(await b.eval<number>(`document.querySelectorAll('.tnode .chg-ring.added').length`) >= 1, 'the new file is green in the Tree');
+    assert.ok(await b.eval<number>(`document.querySelectorAll('.tnode .chg-ring.edited').length`) >= 1, 'the edited file is orange');
+  } finally { delete process.env.CODEMAP_ALLOW_LOCAL_REPOS; }
+});
+
+test('🚨 Caught errors: when codemap run / watch puts a NEW trace in the inbox, the page opens the Error page by itself (an old one is ignored)', { skip }, async () => {
+  const proj = resolve('test/fixtures/calls');
+  reportCaught(proj, 'before the page opened', 'Traceback (most recent call last):\n  File "a.py", line 4, in top\n    mid()\nKeyError: 0');
+  await fresh(`${calls}/?tab=tree`, `document.querySelector('.tnode')`);
+  await sleep(3000);
+  assert.equal(await b.eval(`!!document.querySelector('.err-bar')`), false, 'what was there before the page opened is not news');
+  reportCaught(proj, 'pytest', 'Traceback (most recent call last):\n  File "a.py", line 4, in top\n    mid()\n  File "b.py", line 5, in mid\n    leaf()\nKeyError: 1');
+  await b.waitFor(`document.querySelector('.toast')`, 15000);
+  assert.match(await b.eval<string>(`document.querySelector('.toast').innerText`), /Caught an error from pytest/);
+  await b.waitFor(`document.querySelector('.err-bar')`, 10000);                          // the Error page, with the steps found in this project
+  assert.match(await b.eval<string>(`document.querySelector('.err-bar').innerText`), /step/);
+});
+
+test('AI, Diff and Git panels close when you go somewhere else (a file from the Tree, another tab), but opening a file from the Diff panel itself keeps it', { skip }, async () => {
+  await fresh(`${calls}/?tab=tree`, `document.querySelector('.tnode')`);
+  const open = () => b.eval<string[]>(`['.ai-panel', '.changes-panel', '.repo-dialog'].filter(s => document.querySelector(s))`);
+  for (const [btn, panel] of [['tab-ai', '.ai-panel'], ['tab-open', '.repo-dialog'], ['tab-changes', '.changes-panel']] as const) {
+    await realClick(`document.querySelector('button.${btn}')`);
+    await b.waitFor(`document.querySelector('${panel}')`);
+    await realClick(`[...document.querySelectorAll('.tree .tnode')].find(n => !n.querySelector('.dirname'))`);   // visualize a file from the Tree
+    await b.waitFor(`document.querySelector('.card')`);
+    assert.deepEqual(await open(), [], `${btn}: the panel closed`);
+    await b.eval(`history.back()`); await b.waitFor(`document.querySelector('.tnode')`);
+  }
+});
+
+test('The bottle next to the progress bar is empty at the start, fills as files are explored, and is hidden from screen readers (the numbers beside it say the same)', { skip }, async () => {
+  await fresh(`${chain}/?tab=tree`, `document.querySelector('.prog .bottle')`);
+  assert.equal(await b.eval(`!!document.querySelector('.prog .bottle .b-liquid')`), false, 'nothing explored: empty');
+  assert.equal(await b.eval(`document.querySelector('.prog .bottle').getAttribute('aria-hidden')`), 'true');
+  await b.goto(`${chain}/?file=file:c1.py`, `document.querySelector('.card')`);
+  await b.waitFor(`document.querySelector('.prog .bottle .b-liquid')`);
+  const level = (await b.eval<string>(`document.querySelector('.prog .bottle .b-liquid').style.transform`)).match(/translateY\(([\d.]+)px/)![1];
+  assert.ok(Number(level) < 24 && Number(level) > 4, `partly filled (surface at ${level})`);
+  assert.equal(await b.eval(`!!document.querySelector('.prog .bottle.full')`), false);
 });

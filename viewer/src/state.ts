@@ -4,7 +4,9 @@
  * with the same folder name shared it. Loaded once before the page renders; changes are sent back a moment later.
  */
 export interface GlobalPrefs { colorMode?: 'type' | 'file'; density?: 'cozy' | 'compact'; bar?: boolean }
-export interface ProjectState { filters?: Record<string, unknown>; explored?: string[]; celebrated?: string[]; startDismissed?: boolean }
+import type { SavedCanvas } from '../../src/shared/canvas.js';
+export type { SavedCanvas };
+export interface ProjectState { filters?: Record<string, unknown>; explored?: string[]; celebrated?: string[]; startDismissed?: boolean; canvas?: SavedCanvas | null }
 interface Bundle { global: GlobalPrefs; project: ProjectState }
 
 let cache: Bundle = { global: {}, project: {} };

@@ -1,9 +1,11 @@
 import { createContext, memo, useContext } from 'react';
+import { ChangesContext } from './changes';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 
 /** What the folder view is pointing at right now: the file under the mouse (or clicked), and which others it uses / is used by. */
-export interface PillState { active?: string; related: ReadonlyMap<string, 'uses' | 'usedBy' | 'both'>; opened: ReadonlySet<string> }
-export const PillContext = createContext<PillState>({ related: new Map(), opened: new Set() });
+/** What is highlighted while you point at a file: `related` the small file boxes it uses / is used by; `boxes` the folder chips and panels that hold such files that are not drawn as small boxes (so a relation into another folder still shows). */
+export interface PillState { active?: string; related: ReadonlyMap<string, 'uses' | 'usedBy' | 'both'>; boxes: ReadonlyMap<string, 'uses' | 'usedBy' | 'both'>; opened: ReadonlySet<string> }
+export const PillContext = createContext<PillState>({ related: new Map(), boxes: new Map(), opened: new Set() });
 
 export interface MiniData extends Record<string, unknown> {
   fileId: string; label: string; color: string; tip: string;
@@ -21,8 +23,9 @@ const hidden = { opacity: 0, pointerEvents: 'none' as const };
 /** A file as a small named box. Arrows are only drawn for the one under the mouse (see RelationsView). */
 export const MiniNode = memo(function MiniNode({ data }: NodeProps<Node<MiniData>>) {
   const st = useContext(PillContext);
+  const chg = useContext(ChangesContext).files.get(data.fileId), chgOn = useContext(ChangesContext).on;
   const rel = st.related.get(data.fileId), active = st.active === data.fileId;
-  const cls = ['mini', active ? 'active' : '', rel ? `rel-${rel}` : '', st.opened.has(data.fileId) ? 'opened' : ''].filter(Boolean).join(' ');
+  const cls = ['mini', active ? 'active' : '', rel ? `rel-${rel}` : '', chgOn && chg ? `chg-${chg}` : '', st.opened.has(data.fileId) ? 'opened' : ''].filter(Boolean).join(' ');
   return (
     <div className={cls} style={{ borderColor: data.color }} title={data.tip}
       onMouseEnter={() => data.onHover(data.fileId)} onMouseLeave={() => data.onHover(undefined)} onClick={() => data.onPick(data.fileId)}>
@@ -42,19 +45,20 @@ const statsText = (d: FolderData) => [
 
 /** An open folder (a panel its file boxes sit on) or a closed one (a small chip you click to open). */
 export const FolderNode = memo(function FolderNode({ data }: NodeProps<Node<FolderData>>) {
+  const rel = useContext(PillContext).boxes.get(data.dirId), ring = rel ? ` rel-${rel}` : '';
   const handles = <>
     <Handle id="t:file" type="target" position={Position.Left} style={hidden} />
     <Handle id="s:head" type="source" position={Position.Right} style={hidden} />
   </>;
   if (!data.expanded) {
     return (
-      <div className="fchip" title={`${data.name}\n${statsText(data)}\nClick to open it`} onClick={() => data.onToggle(data.dirId)}>
+      <div className={`fchip${ring}`} title={`${data.name}\n${statsText(data)}\nClick to open it`} onClick={() => data.onToggle(data.dirId)}>
         {handles}<span className="fico">📁</span><span className="mname">{data.name}</span><span className="fn">{data.files}</span>
       </div>
     );
   }
   return (
-    <div className="fpanel">
+    <div className={`fpanel${ring}`}>
       {handles}
       <div className="fhead">
         <span className="fico">📁</span><b className="fname" title={data.dirId.replace(/^dir:/, '') || '.'}>{data.name}</b>

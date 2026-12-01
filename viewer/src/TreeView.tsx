@@ -4,6 +4,8 @@ import { colorOf, type GNode, type Index } from './data';
 import { FiltersContext, type Filters } from './filters';
 import { dirProgress, type Progress } from './progress';
 import { CenterButton } from './CenterButton';
+import { ChangesContext } from './changes';
+import { isTestPath } from '../../src/shared/query.js';
 
 interface T { node: GNode; kids: T[] }
 export interface Reveal { id: string; nonce: number }
@@ -12,14 +14,14 @@ const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(pre
 
 /** Which nodes survive the current filters? Folders survive only if something below them does (when filtering). */
 function keepSet(idx: Index, f: Filters): Set<string> | undefined {
-  const filtering = f.hideLangs.length > 0 || f.treeText.trim() !== '';
+  const filtering = f.hideLangs.length > 0 || f.treeText.trim() !== '' || !f.showTests;
   if (!filtering) return undefined;
   const text = f.treeText.trim().toLowerCase();
   const keep = new Set<string>();
   const rec = (id: string): boolean => {
     const n = idx.byId.get(id)!;
     if (n.kind === 'file') {
-      const ok = !f.hideLangs.includes(n.lang ?? 'other') && (!text || (n.path ?? '').toLowerCase().includes(text));
+      const ok = !f.hideLangs.includes(n.lang ?? 'other') && (f.showTests || !isTestPath(n.path ?? '')) && (!text || (n.path ?? '').toLowerCase().includes(text));
       if (ok) keep.add(id);
       return ok;
     }
@@ -53,6 +55,7 @@ const ancestors = (id: string): string[] => {
 export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, progress }: { idx: Index; onOpenFile: (id: string) => void; onOpenFolder?: (id: string) => void; reveal?: Reveal; explored?: ReadonlySet<string>; progress?: Progress }) {
   const rootId = 'dir:.';
   const f = useContext(FiltersContext);
+  const chg = useContext(ChangesContext);                          // 🔀 Changes: new / edited files are coloured, folders holding a change get a dot
   const [open, setOpen] = useState<Set<string>>(() => {
     const s = new Set<string>([rootId]);
     for (const n of idx.g.nodes) if (n.kind === 'dir' && (n.path ?? '').split('/').length <= 1 && n.path) s.add(n.id);
@@ -65,7 +68,8 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
 
   const keep = useMemo(() => keepSet(idx, f), [idx, f]);
   // while a filter is active, expand every surviving folder so matches are visible without clicking around
-  const effOpen = useMemo(() => (keep ? new Set([...keep].filter(id => id.startsWith('dir:'))) : open), [keep, open]);
+  const forced = f.hideLangs.length > 0 || f.treeText.trim() !== '';          // a real search: every matching folder opens by itself; hiding tests only prunes
+  const effOpen = useMemo(() => (keep && forced ? new Set([...keep].filter(id => id.startsWith('dir:'))) : open), [keep, forced, open]);
 
   const layout = useMemo(() => {
     const h = hierarchy(build(idx, rootId, effOpen, keep), d => d.kids);
@@ -160,7 +164,7 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
             return (
               <g key={g.id} className={`tnode ${hl === g.id ? 'hl' : ''} ${!isDir && explored?.has(g.id) ? 'explored' : ''}`} style={{ transform: `translate(${n.y}px,${n.x}px)` }}
                 onPointerDown={e => e.stopPropagation()}
-                onClick={() => { setHl(undefined); isDir ? !keep && toggle(g.id) : onOpenFile(g.id); }}>
+                onClick={() => { setHl(undefined); isDir ? !forced && toggle(g.id) : onOpenFile(g.id); }}>
                 <g className={`tin ${isNew ? 'enter' : ''}`} style={isNew ? { ['--dx' as string]: `${n.parent!.y! - n.y!}px`, ['--dy' as string]: `${n.parent!.x! - n.x!}px` } : undefined}>
                 {isDir && progress && explored && (() => {                   // folder ring: how much of it you've explored
                   const { done, total } = dirProgress(progress, explored, g.id);
@@ -169,7 +173,9 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
                   return <circle className={`ring ${full ? 'full' : ''}`} r={R} fill="none" strokeDasharray={`${(C * done) / total} ${C}`} transform="rotate(-90)"><title>{`${done} of ${total} files explored`}</title></circle>;
                 })()}
                 {!isDir && explored?.has(g.id) && <circle className="seen" r={11} fill="none" />}
+                {chg.on && !isDir && chg.files.has(g.id) && <circle className={`chg-ring ${chg.files.get(g.id)}`} r={13} fill="none"><title>{chg.files.get(g.id) === 'added' ? 'new in this change' : chg.files.get(g.id) === 'renamed' ? 'renamed in this change' : 'edited in this change'}</title></circle>}
                 <circle r={isDir ? 11 : 7.5} fill={colorOf(g)} />
+                {chg.on && isDir && chg.folders.has(g.id) && <circle className="chg-dot" r={4} cx={12} cy={-12}><title>something in here changed</title></circle>}
                 {isDir && <text className="glyph" textAnchor="middle" dy="3.5">{effOpen.has(g.id) ? '–' : '+'}</text>}
                 <text x={isDir ? 18 : 14} dy="5" className={isDir ? 'dirname' : 'fname'}>
                   {g.name}{isDir && !effOpen.has(g.id) && nKids ? ` (${nKids})` : ''}
@@ -187,9 +193,8 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
           })}
         </g>
       </svg>
-      {keep && <div className="count">{shown} file{shown === 1 ? '' : 's'} match your filters</div>}
+      {keep && forced && <div className="count">{shown} file{shown === 1 ? '' : 's'} match your filters</div>}
       <CenterButton onClick={center} />
-      <div className="hint">Drag to move · scroll to zoom · click a folder to open it · click a file to see what it connects to</div>
     </div>
   );
 }

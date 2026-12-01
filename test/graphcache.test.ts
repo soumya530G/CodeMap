@@ -34,3 +34,29 @@ test('requests that arrive together share one analysis, and /source does not sta
   assert.equal(bodies[0], bodies[2], 'a refresh that arrives during a reading joins it instead of starting a second one');
   assert.match(bodies[3], /from b import mid/);
 });
+
+test('/context gives the project map and the state of AGENTS.md / CLAUDE.md (none, no map, current, stale); it reads only, and refuses a silly budget', async () => {
+  const { buildContext, withBlock } = await import('../src/shared/context.js');
+  const { analyze } = await import('../src/analyzer/analyze.js');
+  rmSync(DIR, { recursive: true, force: true }); mkdirSync(DIR, { recursive: true }); cpSync('test/fixtures/calls', DIR, { recursive: true });
+  const { server, port } = await serve(DIR, 0, {}, true); servers.push(server);
+  const base = `http://127.0.0.1:${port}`;
+  const get = async (q = '') => { const r = await fetch(`${base}/context${q}`); return { status: r.status, body: await r.json() as any }; };
+  const first = await get();
+  assert.equal(first.status, 200);
+  assert.match(first.body.text, /^## Project map: /); assert.equal(first.body.budget, 1500); assert.ok(first.body.project.endsWith('.tmp-graphcache'));
+  assert.deepEqual(first.body.files, [{ name: 'AGENTS.md', state: 'none' }, { name: 'CLAUDE.md', state: 'none' }]);
+  assert.ok((await get('?budget=300')).body.tokens <= first.body.tokens, 'a smaller budget is never bigger');
+  assert.equal((await get('?budget=300')).body.budget, 300);
+  for (const bad of ['?budget=5', '?budget=abc', '?budget=99999', '?budget=-1']) assert.equal((await get(bad)).status, 400, `refused ${bad}`);
+  writeFileSync(`${DIR}/AGENTS.md`, '# Notes\n');
+  assert.equal((await get()).body.files[0].state, 'no-map');
+  const g = await analyze(DIR);
+  writeFileSync(`${DIR}/AGENTS.md`, withBlock('# Notes\n', buildContext(g, 300).text));      // written with another size than the default: still current
+  assert.equal((await get()).body.files[0].state, 'current', 'compared at the size of the map in the file');
+  writeFileSync(`${DIR}/CLAUDE.md`, withBlock(undefined, buildContext(g, 1500).text));
+  assert.equal((await get('?budget=1500')).body.files[1].state, 'current');
+  writeFileSync(`${DIR}/brand_new.py`, 'def fresh():\n    return 1\n');
+  await fetch(`${base}/graph.json?refresh=1`);
+  assert.deepEqual((await get()).body.files.map((f: { state: string }) => f.state), ['stale', 'stale'], 'the code changed since');
+});

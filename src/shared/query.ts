@@ -212,7 +212,7 @@ export interface Dead {
 }
 
 const CODE_LANGS = new Set(['python', 'go', 'javascript', 'typescript', 'tsx']);
-const isTestPath = (p: string) => /(^|\/)(tests?|__tests__|spec|e2e)\//i.test(p) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(p) || /_test\.(go|py)$/.test(p) || /(^|\/)(test_[^/]*\.py|conftest\.py)$/.test(p);
+export const isTestPath = (p: string) => /(^|\/)(tests?|__tests__|spec|e2e)\//i.test(p) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(p) || /_test\.(go|py)$/.test(p) || /(^|\/)(test_[^/]*\.py|conftest\.py)$/.test(p);
 const isEntryPath = (p: string) => /(^|\/)(main|index|app|server|cli|__main__|__init__|setup|manage|wsgi|asgi)\.(py|go|[cm]?[jt]sx?)$/.test(p) || /\.config\.[cm]?[jt]s$/.test(p) || /\.d\.ts$/.test(p);
 const DEAD_SYMS = new Set(['function', 'class', 'struct', 'interface', 'type', 'enum']);
 

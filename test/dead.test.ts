@@ -49,3 +49,42 @@ test('search box: "missing" lists imports that cannot work, each opening the fil
   assert.equal(parseAsk(idx, 'missing something'), undefined, 'only the bare word');
   assert.match(parseAsk(index(await analyze('test/fixtures/calls') as never), 'missing')!.hint ?? '', /Nothing used-but-missing/);
 });
+
+test('search box: a leading "/" is ignored ("/missing" works), and the first letters of a command suggest it', async () => {
+  const { index } = await import('../viewer/src/data.js');
+  const { parseAsk, commandHints } = await import('../viewer/src/ask.js');
+  const idx = index(await analyze('test/fixtures/missing') as never);
+  assert.equal(parseAsk(idx, '/missing')!.options.length, 9);
+  assert.equal(parseAsk(idx, '  / dead')!.options.length >= 0, true);
+  assert.equal(parseAsk(idx, '/blast ghost') !== undefined, true);
+  assert.deepEqual(commandHints('mi').map(c => c.word), ['missing']);
+  assert.deepEqual(commandHints('/mi').map(c => c.word), ['missing']);
+  assert.deepEqual(commandHints('de').map(c => c.word), ['dead']);
+  assert.deepEqual(commandHints('bl').map(c => c.word), ['blast']);
+  assert.deepEqual(commandHints('m'), [], 'one letter is too little to guess');
+  assert.deepEqual(commandHints('missing'), [], 'the whole word already runs the command');
+  assert.deepEqual(commandHints('mi x'), [], 'once there is a space it is an argument');
+  assert.deepEqual(commandHints('zz'), []);
+});
+
+test('the default search menu: six commands, then ONE example of each ordinary result (a file, a function, an endpoint; never a folder)', async () => {
+  const { index } = await import('../viewer/src/data.js');
+  const { COMMANDS, exampleRows, parseAsk } = await import('../viewer/src/ask.js');
+  assert.deepEqual(COMMANDS.map(c => c.word), ['blast', 'dead', 'missing', 'path', 'error', 'ai']);
+  const ex = exampleRows(index(await analyze('test/fixtures/calls') as never));
+  assert.deepEqual(ex.map(e => e.kind), ['file', 'symbol', 'endpoint'], 'at most one of each, no folders');
+  assert.equal(ex.find(e => e.kind === 'symbol')!.id, 'sym:c.py#leaf', 'the function most others call');
+  assert.equal(exampleRows(index(await analyze('test/fixtures/overview-empty') as never)).length, 0, 'nothing to show in an empty project');
+  const err = parseAsk(index(await analyze('test/fixtures/calls') as never), 'error')!;
+  assert.equal(err.options[0].ask?.kind, 'trace', 'the error command opens the Error page');
+  assert.equal(parseAsk(index(await analyze('test/fixtures/calls') as never), 'error x'), undefined);
+});
+
+test('the ai command opens the AI panel', async () => {
+  const { index } = await import('../viewer/src/data.js');
+  const { parseAsk } = await import('../viewer/src/ask.js');
+  const idx = index(await analyze('test/fixtures/calls') as never);
+  assert.equal(parseAsk(idx, 'ai')!.options[0].ai, true);
+  assert.equal(parseAsk(idx, '/ai')!.options[0].ai, true);
+  assert.equal(parseAsk(idx, 'ai something'), undefined);
+});

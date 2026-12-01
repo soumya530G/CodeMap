@@ -6,12 +6,12 @@ import type { Index } from './data.js';
 export type ImpactAsk = { kind: 'blast'; target: string } | { kind: 'path'; from: string; to: string } | { kind: 'trace'; frames: TraceFrame[]; skipped: number; text: string };
 
 /** One row the search box shows for a typed question. `ask` starts an Impact page; `open` just opens that thing. */
-export interface AskOption { label: string; sub: string; icon: string; ask?: ImpactAsk; open?: { id: string; kind: 'file' | 'symbol' | 'endpoint' } }
+export interface AskOption { label: string; sub: string; icon: string; ai?: true; repo?: string; ask?: ImpactAsk; open?: { id: string; kind: 'file' | 'symbol' | 'endpoint' } }
 export interface AskResult { options: AskOption[]; hint?: string }
 
 const cache = new WeakMap<Index, QueryIndex>();
 /** The question engine's view of the project (built once per load). */
-export const queryIndex = (idx: Index): QueryIndex => cache.get(idx) ?? cache.set(idx, buildIndex(idx.g as unknown as Parameters<typeof buildIndex>[0])).get(idx)!;
+export const queryIndex = (idx: Index): QueryIndex => cache.get(idx) ?? cache.set(idx, buildIndex((idx.full ?? idx).g as unknown as Parameters<typeof buildIndex>[0])).get(idx)!;
 
 const MAX = 6, DEAD_MAX = 30;
 
@@ -19,12 +19,32 @@ const MAX = 6, DEAD_MAX = 30;
  * Typed questions: `blast X`, `path A B` (or `path A -> B`), `dead`. Returns undefined when the text is an ordinary search.
  * Names with spaces: use `path A -> B`.
  */
-export function parseAsk(idx: Index, text: string): AskResult | undefined {
-  const m = /^\s*(blast|breaks?|impact|path|dead|missing)(?:\s+(.*))?$/i.exec(text);
+/** Text that is meant to be the link of a git repository (https or ssh), not a search. */
+export const repoLinkOf = (raw: string): string | undefined => {
+  const s = raw.trim();
+  return /^(https:\/\/[A-Za-z0-9.-]+(:\d+)?\/[^\s/]+\/[^\s]+|ssh:\/\/[^\s]+\/[^\s]+|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s/][^\s]*)$/.test(s) ? s : undefined;
+};
+
+export function parseAsk(idx: Index, raw: string): AskResult | undefined {
+  const link = repoLinkOf(raw);
+  const isPr = !!link && /\/(pulls?|-\/merge_requests)\/\d+/.test(link);
+  if (link) return { options: [{ label: isPr ? 'Open this pull request' : 'Open this repository', sub: `${link.replace(/^https:\/\//, '').replace(/\.git$/, '')} · downloaded with git, nothing from it is run`, icon: '🌐', repo: link }] };
+  const text = raw.replace(/^\s*\/+\s*/, '');                                // (people type the "/" of "press /" into the box too)
+  const m = /^\s*(blast|breaks?|impact|path|dead|missing|error|ai)(?:\s+(.*))?$/i.exec(text);
   if (!m) return undefined;
   const cmd = m[1].toLowerCase(), arg = (m[2] ?? '').trim();
   const ix = queryIndex(idx);
   const where = (n: { path?: string; line?: number }) => (n.path ? `${n.path}${n.line ? `:${n.line}` : ''}` : '');
+
+  if (cmd === 'ai') {
+    if (arg) return undefined;
+    return { options: [{ label: 'Open the AI panel', sub: 'connect your AI assistant (MCP) and get a project map for AGENTS.md', icon: '🤖', ai: true }] };
+  }
+
+  if (cmd === 'error') {
+    if (arg) return undefined;
+    return { options: [{ label: 'Open the Error page', sub: 'paste a stack trace to see where it went wrong', icon: '🧯', ask: { kind: 'trace', frames: [], skipped: 0, text: '' } }] };
+  }
 
   if (cmd === 'missing') {
     if (arg) return undefined;
@@ -80,4 +100,36 @@ export function parseTraceAsk(idx: Index, text: string): AskResult | undefined {
     sub: `it fails in ${name} (${t.suspect.path}:${t.suspect.line})${t.skipped ? ` · ${t.skipped} library frame${t.skipped === 1 ? '' : 's'} skipped` : ''}`,
     icon: '🧯', ask: { kind: 'trace', frames: t.frames, skipped: t.skipped, text },
   }] };
+}
+
+/** The commands the search box understands, shown as suggestions once you type the first letters of one, in the menu when the box holds a lone "/", and in the Welcome box. */
+export const COMMANDS = [
+  { word: 'blast', arg: true, sub: 'what breaks if you change this file or function', usage: 'blast name' },
+  { word: 'dead', arg: false, sub: 'dead code: nothing uses it', usage: 'dead' },
+  { word: 'missing', arg: false, sub: 'imports and methods that do not exist', usage: 'missing' },
+  { word: 'path', arg: true, sub: 'how one thing reaches another', usage: 'path a b' },
+  { word: 'error', arg: false, sub: 'paste an error, see where it went wrong', usage: 'error' },
+  { word: 'ai', arg: false, sub: 'use CodeMap with your AI assistant', usage: 'ai' },
+] as const;
+export function commandHints(raw: string): (typeof COMMANDS)[number][] {
+  const t = raw.replace(/^\s*\/+\s*/, '').trim().toLowerCase();
+  if (t.length < 2 || /\s/.test(t)) return [];
+  return COMMANDS.filter(c => c.word.startsWith(t) && c.word !== t);
+}
+
+/** What a lone "/" (or an empty, focused box) shows after the commands: ONE example of each kind of ordinary result (no folders), from this project. */
+export interface ExampleRow { kind: 'file' | 'symbol' | 'endpoint'; id: string }
+export function exampleRows(idx: Index): ExampleRow[] {
+  const ix = queryIndex(idx);
+  const out: ExampleRow[] = [];
+  const isTest = (p?: string) => !p || /(^|\/)(tests?|__tests__|spec|fixtures)\//i.test(p) || /\.(test|spec)\.|_test\.|test_/.test(p);
+  const files = ix.g.nodes.filter(n => n.kind === 'file' && n.lang && !isTest(n.path));
+  const file = [...files].sort((a, b) => (ix.importersOf.get(b.id)?.length ?? 0) - (ix.importersOf.get(a.id)?.length ?? 0) || a.id.localeCompare(b.id))[0];
+  if (file) out.push({ kind: 'file', id: file.id });
+  const syms = ix.g.nodes.filter(n => n.kind === 'symbol' && (n.symKind === 'function' || n.symKind === 'class') && !isTest(n.path));
+  const sym = [...syms].sort((a, b) => (ix.callersOf.get(b.id)?.length ?? 0) - (ix.callersOf.get(a.id)?.length ?? 0) || a.id.localeCompare(b.id))[0];
+  if (sym) out.push({ kind: 'symbol', id: sym.id });
+  const ep = ix.g.nodes.filter(n => n.kind === 'endpoint' && n.symKind === 'route').sort((a, b) => a.name.localeCompare(b.name))[0];
+  if (ep) out.push({ kind: 'endpoint', id: ep.id });
+  return out;
 }

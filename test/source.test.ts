@@ -71,3 +71,32 @@ test('the page is never served from the browser cache (so a rebuilt viewer shows
   const asset = /\/?assets\/[^"']+\.js/.exec(html)?.[0];
   if (asset) assert.match((await fetch(`${base}/${asset.replace(/^\//, '')}`)).headers.get('cache-control') ?? '', /immutable/);
 });
+
+test('/source?all=1 returns the whole file (for the code view, which draws only what is on screen); windows still work as before', async () => {
+  const r = await fetch(`${base}/source?path=ts/lib.ts&all=1`);
+  const j = await r.json() as any;
+  assert.equal(r.status, 200);
+  assert.deepEqual([j.from, j.to, j.total, j.truncated, j.lines.length], [1, 7, 7, false, 7]);
+  const w = await (await fetch(`${base}/source?path=ts/lib.ts&from=2&to=3`)).json() as any;
+  assert.deepEqual([w.from, w.to, w.lines.length], [2, 3, 2]);
+  assert.equal((await fetch(`${base}/source?path=../x.py&all=1`)).status, 400, 'the same path guards apply');
+});
+
+test('a file that is over the size limit says so (size, limit, where it is) instead of a vague error, with the same guards as before', async () => {
+  const { cpSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+  const dir = 'test/.tmp-toobig';
+  rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true }); cpSync('test/fixtures/calls', dir, { recursive: true });
+  const s = await serve(dir, 0, { maxFileKB: 20 }, true);
+  const url = `http://127.0.0.1:${s.port}`;
+  try {
+    await fetch(`${url}/graph.json`);                                                    // CodeMap has read the project: a.py is a known code file
+    assert.equal((await fetch(`${url}/source?path=a.py&all=1`)).status, 200);
+    writeFileSync(`${dir}/a.py`, 'x = 1\n'.repeat(8000));                                // ...and it grows past the limit (48 KB > 20 KB)
+    const r = await fetch(`${url}/source?path=a.py&all=1`);
+    const j = await r.json() as any;
+    assert.equal(r.status, 413);
+    assert.deepEqual([j.tooBig, j.sizeKB, j.limitKB], [true, 47, 20]);
+    assert.match(j.abs, /\.tmp-toobig\/a\.py$/);
+    assert.equal((await fetch(`${url}/source?path=../x.py`)).status, 400);
+  } finally { s.server.close(); rmSync(dir, { recursive: true, force: true }); }
+});

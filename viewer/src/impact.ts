@@ -1,5 +1,6 @@
 import type { Blast, Confidence, PathResult, QueryIndex } from '../../src/shared/query.js';
 import type { TraceFrame } from '../../src/shared/trace.js';
+import { isTestFile } from './data';
 
 /**
  * The Impact page: the answers to "what breaks if I change X" and "how does A reach B", laid out as small boxes in columns.
@@ -118,4 +119,12 @@ export function layoutTrace(ix: QueryIndex, frames: TraceFrame[], skipped: numbe
   const headline = frames.length ? `Error trace: ${plural(frames.length, 'step')} in your code, ending in ${describe(ix, suspect.symbolId ?? suspect.fileId).label}` : 'None of the files in this trace are in this project';
   const detail = frames.length ? `The red box is where it failed (${suspect.path}, line ${suspect.line}). ${skipped ? `${plural(skipped, 'library frame')} skipped. ` : ''}Click </> to read the failing line.` : '';
   return { nodes, edges, heads, headline, detail };
+}
+
+/** The same answer without anything that lives in a test file (what the Test files filter hides). */
+export function withoutTestHits(ix: QueryIndex, b: Blast): Blast {
+  const real = (id: string) => !isTestFile(ix.byId.get(id)?.path);
+  const layers = b.layers.map(l => l.filter(a => real(a.id)));
+  while (layers.length && !layers[layers.length - 1].length) layers.pop();
+  return { ...b, layers, files: b.files.filter(f => !isTestFile(f)), clients: b.clients.filter(f => !isTestFile(f.replace(/^file:/, ''))) };
 }

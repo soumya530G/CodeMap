@@ -1,5 +1,6 @@
 import { Fragment, useContext, useEffect, useMemo, useState } from 'react';
 import { Handle, Position, useEdges, useUpdateNodeInternals, type NodeProps, type Node } from '@xyflow/react';
+import { ChangesContext } from './changes';
 import { colorOf, type GEdge, type GNode, type Index } from './data';
 import { FiltersContext } from './filters';
 import { ColorModeContext } from './colormode';
@@ -13,6 +14,7 @@ export interface CardData extends Record<string, unknown> {
   onOpen: (id: string, from?: { fileId: string; handle: string; symbol?: string; quiet?: boolean; heuristic?: boolean }, highlightSym?: string) => void;
   onOpenImporter: (importerId: string, targetId: string) => void;   // open a file that imports `targetId`, to its left
   onClose: (id: string) => void;                                     // remove this box from the canvas
+  onBlast?: (id: string) => void;                                    // 💥 on a row: what breaks if I change what this row points at
   onExpand: (id: string) => void;                                    // "open all": open every file this box uses (the canvas asks first when it's a lot)
   onCode: (info: CodeInfo) => void;                                  // show source code in the drawer
   onPeek: (p?: { box: string; edge?: string }) => void;              // hovering a row: light up the box (and arrow) it leads to
@@ -46,7 +48,7 @@ function rowTip(r: Row, t?: GNode): string | undefined {
 }
 
 export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
-  const { idx, fileId, onOpen, onOpenImporter, onClose, onExpand, onCode, onPeek, highlightSym } = data;
+  const { idx, fileId, onOpen, onOpenImporter, onClose, onExpand, onCode, onPeek, onBlast, highlightSym } = data;
   const filters = useContext(FiltersContext);
   useContext(ColorModeContext);                      // re-render when the colour mode changes (colours are read via colorOf)
   const file = idx.byId.get(fileId)!;
@@ -62,6 +64,9 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
   const importers = (idx.importedBy.get(fileId) ?? []).filter(e => idx.byId.get(e.from)?.kind === 'file' && (filters.showSamePkg || !e.samePkg));
   const update = useUpdateNodeInternals();
   // symbols in THIS file that another open box points at: always shown, so the edge lands on the real row
+  const chg = useContext(ChangesContext);
+  const fileChange = chg.on ? chg.files.get(fileId) : undefined;                                           // 🔀 Changes: how this file changed
+  const symChange = (id: string) => (chg.on ? chg.syms.get(id) : undefined);
   const allEdges = useEdges();
   const linked = allEdges.filter(e => e.target === id && e.targetHandle && e.targetHandle !== 't:file').map(e => e.targetHandle!.slice(2));
   const linkedKey = [...new Set(linked)].sort().join(',');
@@ -130,6 +135,10 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
   const showCode = (r: Row) => onCode({ fileId: r.targetId, symbolId: r.key.startsWith('sym:') ? r.key : undefined, callerId: id, callLines: r.lines });
   const CodeBtn = ({ r }: { r: Row }) => idx.byId.get(r.targetId)?.kind === 'file'
     ? <button className="codebtn" title="Show the code" onClick={e => { e.stopPropagation(); showCode(r); }}>{'</>'}</button> : null;
+  /** 💥 on a row: what breaks if I change what the row points at (the function, or the whole file). */
+  const BlastBtn = ({ target }: { target: string }) => onBlast
+    ? <button className="codebtn blastbtn" title="What breaks if I change this?" aria-label="What breaks if I change this?" onClick={e => { e.stopPropagation(); onBlast(target); }}>💥</button> : null;
+  const rowTarget = (r: Row) => (r.key.startsWith('sym:') ? r.key : r.targetId);
   const openRow = (r: Row, quiet = false) => { const t = idx.byId.get(r.targetId); if (t?.kind === 'file') onOpen(r.targetId, { fileId: id, handle: `s:${r.key}`, symbol: r.symbol, quiet, heuristic: r.heuristic }); };
   /** Where something is: only when "Line numbers" is ticked (the how-many-times count stays; hovering a row still lists the lines). */
   const lineAt = (n?: number) => (filters.showLines && n ? `line ${n}` : '');
@@ -139,6 +148,7 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
   // "open all" is pointless once every file this box uses is on the canvas with its arrow: then the button says so
   const openable = visibleRows.filter(r => idx.byId.get(r.targetId)?.kind === 'file' && r.targetId !== fileId);
   const allOpen = openable.length > 0 && openable.every(r => allEdges.some(e => e.id === `${fileId}:s:${r.key}->${r.targetId}`));
+  const toOpen = new Set(openable.filter(r => !allEdges.some(e => e.id === `${fileId}:s:${r.key}->${r.targetId}`)).map(r => r.targetId)).size;   // how many files "open all" would add
   const landed = defs.filter(d => linkedKey.split(',').includes(d.name));   // what an arrow from another box points at (shown even when "Defined here" is off)
 
   return (
@@ -147,13 +157,14 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
       <Handle id="s:head" type="source" position={Position.Right} style={{ opacity: 0, top: 22 }} />
       <div className="card-head" style={{ background: color }}>
         <b title={file.name}>{file.name}</b>
+        {fileChange && <span className={`chg-badge ${fileChange}`} title={`${fileChange === 'added' ? 'New' : fileChange === 'renamed' ? 'Renamed' : 'Edited'} in this change`}>{fileChange === 'added' ? 'NEW' : fileChange === 'renamed' ? 'MOVED' : 'EDITED'}</span>}
         <span className="meta">
           {filters.showLines && `${file.loc ?? '?'} lines`}
           <button className="open-all codebtn-head" title="Open the whole file" aria-label="Open the whole file" onClick={() => onCode({ fileId })}>{'</>'}</button>
           {filters.showDebug && <button className="open-all" title="What CodeMap found in this file" onClick={() => setShowDbg(v => !v)}>{showDbg ? 'hide ⓘ' : 'ⓘ'}</button>}
           <button className="open-all" disabled={openable.length === 0 || allOpen}
-            title={openable.length === 0 ? "Nothing to open: this file doesn't use other files of the project" : allOpen ? 'Everything this file uses is already open' : 'Open every file this one uses things from'}
-            onClick={() => onExpand(id)}>{allOpen ? '✓ all open' : 'open all'}</button>
+            title={openable.length === 0 ? "Nothing to open: this file doesn't use other files of the project" : allOpen ? 'Everything this file uses is already open' : `Open the ${toOpen} file${toOpen === 1 ? '' : 's'} this one uses`}
+            onClick={() => onExpand(id)}>{allOpen ? '✓ all open' : toOpen > 0 ? `open all (${toOpen})` : 'open all'}</button>
           <button className="open-all close" title="Close this box" onClick={() => onClose(id)}>✕</button>
         </span>
       </div>
@@ -176,10 +187,10 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
             {shown.map(r => {
               const t = idx.byId.get(r.targetId);
               return (
-                <div key={r.key} className="row flatrow link" title={rowTip(r, t)} onClick={() => openRow(r)} {...peekProps(r)}>
+                <div key={r.key} className={`row flatrow link ${symChange(r.key) ? `chg-${symChange(r.key)}` : ''}`} title={rowTip(r, t)} onClick={() => openRow(r)} {...peekProps(r)}>
                   <Lead r={r} />
                   <span className="from">{[filters.showSource ? t?.name : '', usesText(r)].filter(Boolean).join(' · ')}</span>
-                  <CodeBtn r={r} />
+                  <CodeBtn r={r} /><BlastBtn target={rowTarget(r)} />
                   <Handle id={`s:${r.key}`} type="source" position={Position.Right} style={{ background: colorOf(t!) }} />
                 </div>
               );
@@ -212,7 +223,7 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
                   <div key={r.key} className={`row ${g.external ? 'ext' : 'link'}`} title={rowTip(r, t)} onClick={() => openRow(r)} {...peekProps(r)}>
                     <Lead r={r} />
                     <span className="from">{usesText(r)}</span>
-                    <CodeBtn r={r} />
+                    <CodeBtn r={r} /><BlastBtn target={rowTarget(r)} />
                     {!g.external && <Handle id={`s:${r.key}`} type="source" position={Position.Right} style={{ background: colorOf(t!) }} />}
                   </div>
                 ))}
@@ -247,9 +258,9 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
       )}
 
       {!showDefs && landed.length > 0 && <div className="grp panel">{landed.map(d => (
-        <div key={d.id} className="row def hit" title="This is where an arrow from another box lands">
+        <div key={d.id} className={`row def hit ${symChange(d.id) ? `chg-${symChange(d.id)}` : ''}`} title="This is where an arrow from another box lands">
           <span className="lead"><span className="name">{d.name}</span>{KIND_TAG[d.symKind ?? ''] && <span className={`tag k-${KIND_TAG[d.symKind ?? '']}`}>{KIND_TAG[d.symKind ?? '']}</span>}</span><span className="from">{lineAt(d.line)}</span>
-          <button className="codebtn" title="Show the code" onClick={() => onCode({ fileId, symbolId: d.id })}>{'</>'}</button>
+          <button className="codebtn" title="Show the code" onClick={() => onCode({ fileId, symbolId: d.id })}>{'</>'}</button><BlastBtn target={d.id} />
           <Handle id={`t:${d.name}`} type="target" position={Position.Left} style={{ background: color }} />
         </div>
       ))}</div>}
@@ -274,9 +285,9 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
         </div>
         {showDefs && <div className="grp panel">{defs.map(d => (
           <div key={d.id} ref={el => { if (el && d.name === highlightSym) el.scrollIntoView({ block: 'nearest' }); }}
-            className={`row def ${d.name === highlightSym ? 'flash' : ''}`}>
+            className={`row def ${d.name === highlightSym ? 'flash' : ''} ${symChange(d.id) ? `chg-${symChange(d.id)}` : ''}`}>
             <span className="lead"><span className="name">{d.name}</span>{KIND_TAG[d.symKind ?? ''] && <span className={`tag k-${KIND_TAG[d.symKind ?? '']}`}>{KIND_TAG[d.symKind ?? '']}</span>}</span><span className="from">{lineAt(d.line)}</span>
-            <button className="codebtn" title="Show the code" onClick={() => onCode({ fileId, symbolId: d.id })}>{'</>'}</button>
+            <button className="codebtn" title="Show the code" onClick={() => onCode({ fileId, symbolId: d.id })}>{'</>'}</button><BlastBtn target={d.id} />
             <Handle id={`t:${d.name}`} type="target" position={Position.Left} style={{ background: color }} />
           </div>
         ))}</div>}

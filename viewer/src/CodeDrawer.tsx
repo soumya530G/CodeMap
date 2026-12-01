@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { colorOf, type Index } from './data';
 import { highlightLines } from './highlight';
 import { buildItems, search } from './search';
@@ -16,36 +16,65 @@ export interface CodeInfo {
 interface Source { path: string; abs: string; total: number; from: number; to: number; truncated: boolean; lines: string[] }
 
 /** Fetch a slice of a file from the server. Re-runs when the arguments change; errors become a friendly message. */
-function useSource(path: string | undefined, from: number, to: number) {
-  const [state, setState] = useState<{ data?: Source; error?: string }>({});
+function useSource(path: string | undefined, from: number, to: number, all = false) {
+  const [state, setState] = useState<{ data?: Source; error?: string; tooBig?: { sizeKB: number; limitKB: number; abs: string } }>({});
   useEffect(() => {
     if (!path) return;
     let cancelled = false;
     setState({});
-    fetch(`/source?path=${encodeURIComponent(path)}&from=${from}&to=${to}`)
-      .then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); return j as Source; })
-      .then(data => { if (!cancelled) setState({ data }); })
+    fetch(`/source?path=${encodeURIComponent(path)}${all ? '&all=1' : `&from=${from}&to=${to}`}`)
+      .then(async r => { const j = await r.json().catch(() => ({})); if (r.status === 413 && j.tooBig) return { tooBig: { sizeKB: j.sizeKB, limitKB: j.limitKB, abs: j.abs } }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); return { data: j as Source }; })
+      .then(s => { if (!cancelled) setState(s); })
       .catch(e => { if (!cancelled) setState({ error: String(e.message ?? e) }); });
     return () => { cancelled = true; };
-  }, [path, from, to]);
+  }, [path, from, to, all]);
   return state;
 }
 
 const MAX_SHOWN = 400;   // the server's window limit
 
-/** Highlighted lines with a line-number gutter. `mark` lines get a tint; `focus` lines (the call) a stronger one. */
-function Code({ src, lang, mark, focus }: { src: Source; lang?: string; mark?: [number, number]; focus?: number[] }) {
+const ROW = 20;               // px per line in the long-file view (fixed, so we know which lines are on screen)
+const VIRTUAL_FROM = 500;     // files longer than this draw only the lines you can see
+
+/** Highlighted lines with a line-number gutter. `mark` lines get a tint; `focus` lines (the call) a stronger one. A long file draws only what is on screen. */
+function Code({ src, lang, mark, focus, scrollTo }: { src: Source; lang?: string; mark?: [number, number]; focus?: number[]; scrollTo?: number }) {
   const html = useMemo(() => highlightLines(src.lines, lang), [src, lang]);
-  return (
+  const cls = (n: number) => (focus?.includes(n) ? 'ln focus' : mark && n >= mark[0] && n <= mark[1] ? 'ln mark' : 'ln');
+  const box = useRef<HTMLDivElement>(null);
+  const [top, setTop] = useState(0), [height, setHeight] = useState(600);
+  const virtual = html.length > VIRTUAL_FROM;
+  useLayoutEffect(() => {                                           // a long file opens at the line you asked about
+    const el = box.current;
+    if (!el) return;
+    setHeight(el.clientHeight);
+    if (scrollTo) el.scrollTop = Math.max(0, (scrollTo - src.from - 3) * ROW);
+    setTop(el.scrollTop);
+  }, [virtual, src, scrollTo]);
+  if (!virtual) return (
     <div className="code" role="region" aria-label="source code">
-      {html.map((h, i) => {
-        const n = src.from + i;
-        const cls = focus?.includes(n) ? 'ln focus' : mark && n >= mark[0] && n <= mark[1] ? 'ln mark' : 'ln';
-        return <div key={n} className={cls}><span className="no">{n}</span><span className="src" dangerouslySetInnerHTML={{ __html: h || ' ' }} /></div>;
-      })}
+      {html.map((h, i) => { const n = src.from + i; return <div key={n} className={cls(n)}><span className="no">{n}</span><span className="src" dangerouslySetInnerHTML={{ __html: h || ' ' }} /></div>; })}
+    </div>
+  );
+  const first = Math.max(0, Math.floor(top / ROW) - 30), last = Math.min(html.length, Math.ceil((top + height) / ROW) + 30);
+  return (
+    <div className="code virtual" role="region" aria-label="source code" ref={box} onScroll={e => setTop(e.currentTarget.scrollTop)}>
+      <div style={{ height: html.length * ROW, position: 'relative', minWidth: 'max-content' }}>
+        {html.slice(first, last).map((h, i) => {
+          const n = src.from + first + i;
+          return <div key={n} className={cls(n)} style={{ position: 'absolute', top: (first + i) * ROW, left: 0, right: 0, height: ROW }}><span className="no">{n}</span><span className="src" dangerouslySetInnerHTML={{ __html: h || ' ' }} /></div>;
+        })}
+      </div>
     </div>
   );
 }
+
+const mb = (kb: number) => (kb < 1024 ? `${kb} KB` : `${(kb / 1024).toFixed(kb >= 10240 ? 0 : 1)} MB`);
+/** A file over the limit is not shown on the web page: say so plainly, with the way out. */
+const TooBig = ({ size }: { size: { sizeKB: number; limitKB: number; abs: string } }) => (
+  <div className="code-problem">📏 This file is {mb(size.sizeKB)}, too big to show here (files up to {mb(size.limitKB)} are shown in full).<br />
+    <a className="chip-link" href={`vscode://file/${size.abs}`}>Open it in your editor</a>
+    <small> To show bigger files, start CodeMap with <code>--max-file-kb {Math.ceil(size.sizeKB / 100) * 100}</code> (it also decides which files CodeMap reads).</small></div>
+);
 
 const Problem = ({ msg }: { msg: string }) => (
   <div className="code-problem">😕 Couldn't read this file<br /><small>{msg}. If you've moved or renamed it, press the Sync latest code button.</small></div>
@@ -85,14 +114,15 @@ export function CodeDrawer({ idx, info, onClose, onBlast, onPath }: { idx: Index
   }, [onClose]);
   useEffect(() => { setWhole(false); setPicking(false); }, [info.fileId, info.symbolId, info.failLine]);
 
-  // what it does: the definition's own lines (or the top of the file), capped at the server's window
+  // what it does: the definition's own lines; "the whole file" (and a file opened with </>) is read in full and drawn lazily
   const start = sym?.line ?? (info.failLine ? Math.max(1, info.failLine - 12) : 1);
   const end = sym?.endLine ?? (sym ? start + 40 : info.failLine ? start + 50 : MAX_SHOWN);
-  const defFrom = whole ? Math.max(1, start - 20) : start;
-  const defTo = whole ? defFrom + MAX_SHOWN - 1 : Math.min(end, start + MAX_SHOWN - 1);
+  const entire = whole || !sym;
+  const defFrom = start;
+  const defTo = Math.min(end, start + MAX_SHOWN - 1);
   const pkg = info.package;
-  const def = useSource(pkg ? undefined : file.path, defFrom, defTo);
-  const cutOff = !whole && sym?.endLine !== undefined && sym.endLine - start + 1 > MAX_SHOWN;
+  const def = useSource(pkg ? undefined : file.path, defFrom, defTo, entire && !pkg);
+  const cutOff = !entire && sym?.endLine !== undefined && sym.endLine - start + 1 > MAX_SHOWN;
 
   // where it's called: a few lines around up to three of the places that use it
   const sites = (info.callLines ?? []).filter(l => l > 0).slice(0, pkg ? 4 : 3);
@@ -125,10 +155,9 @@ export function CodeDrawer({ idx, info, onClose, onBlast, onPath }: { idx: Index
         {pkg && sites.length === 0 && <div className="code-note">I couldn't pin this to exact lines. Open {file.name} and look for “{pkg}”.</div>}
 
         {!pkg && <>
-        <h4>{info.failLine ? '🧯 It failed here' : sym ? 'What it does' : 'The file'}<small>{file.name}{info.failLine ? ` · line ${info.failLine}` : !sym && ' · from the top'}</small></h4>
-        {def.error ? <Problem msg={def.error} /> : !def.data ? <div className="code-loading">Loading…</div>
-          : <Code src={def.data} lang={file.lang} mark={whole && sym ? [start, end] : undefined} focus={info.failLine ? [info.failLine] : undefined} />}
-        {!sym && def.data && def.data.total > def.data.to && <div className="code-note">Showing the first {def.data.to} of {def.data.total} lines. Open it in your editor to read the rest.</div>}
+        <h4>{info.failLine ? '🧯 It failed here' : sym ? 'What it does' : 'The file'}<small>{file.name}{info.failLine ? ` · line ${info.failLine}` : entire && def.data ? ` · the whole file, ${def.data.total.toLocaleString('en-US')} lines` : ''}</small></h4>
+        {def.tooBig ? <TooBig size={def.tooBig} /> : def.error ? <Problem msg={def.error} /> : !def.data ? <div className="code-loading">Loading…</div>
+          : <Code src={def.data} lang={file.lang} mark={whole && sym ? [start, end] : undefined} focus={info.failLine ? [info.failLine] : undefined} scrollTo={entire ? (sym?.line ?? info.failLine) : undefined} />}
         {cutOff && <div className="code-note">This one is {end - start + 1} lines long, so I'm showing the first {MAX_SHOWN}. Open it in your editor to read the rest.</div>}
         </>}
       </div>

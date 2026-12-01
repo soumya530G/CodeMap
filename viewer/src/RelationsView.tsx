@@ -17,8 +17,9 @@ import { blastRadius, pathBetween } from '../../src/shared/query.js';
 import { parseTraceAsk, queryIndex, type ImpactAsk } from './ask';
 import { ErrorPanel } from './ErrorPage';
 import { exampleTrace, looksLikeTrace } from '../../src/shared/trace.js';
+import type { SavedCanvas } from '../../src/shared/canvas.js';
 import { CenterButton } from './CenterButton';
-import { layoutBlast, layoutPath, layoutTrace } from './impact';
+import { layoutBlast, layoutPath, layoutTrace, withoutTestHits } from './impact';
 import { ImpactContext, ImpactHead, ImpactNode, type ImpactNodeData, type ImpactState } from './ImpactNodes';
 import { Radar } from './Radar';
 import { allSubDirs, directFiles, fileGraph, folderStats, layoutFolders, miniId, mostConnected, representative, subDirs, type Expanded } from './folders';
@@ -33,8 +34,10 @@ const EXPAND_CAP = 12;                                       // "open all" / "vi
 interface Snap { nodes: Node<CardData>[]; edges: Edge[]; trail: { stops: TrailStop[]; index: number } }
 type Page = 'map' | 'files' | 'impact' | 'error';      // Map: folder panels with small file boxes. Files: the full boxes you opened. (Two pages, so the two kinds of box never overlap.)
 /** A whole canvas, kept while you look at another tab (keyed by the focus it belongs to): boxes, arrows, path, undo steps, the page and a camera for each page. */
-export interface CanvasSnap extends Snap { undo: Snap[]; view?: Viewport; page?: Page; views?: Partial<Record<Page, Viewport>>; impact?: ImpactAsk; before?: Page }
+export interface CanvasSnap extends Snap { undo: Snap[]; view?: Viewport; page?: Page; views?: Partial<Record<Page, Viewport>>; impacts?: ImpactAsk[]; impactIdx?: number; impact?: ImpactAsk; before?: Page }
 const STORE_MAX = 8;
+const MAX_IMPACTS = 3;       // Impact questions kept open at once (one tab each); a fourth replaces the oldest
+const sameAsk = (a: ImpactAsk, b: ImpactAsk) => a.kind === b.kind && JSON.stringify(a) === JSON.stringify(b);
 let keptError = '';          // the pasted error stays while you move between files and tabs (it is not tied to one file)
 const nodeTypes = { file: FileCard, folder: FolderNode, mini: MiniNode, impact: ImpactNode, ilabel: ImpactHead };
 const FILES_CAP = 150;       // a folder panel shows this many file boxes (the most connected ones) until you ask for the rest
@@ -45,7 +48,7 @@ const W = 390, GAP_X = 130;
 /** Camera animation length; none when the system asks for reduced motion. */
 const moveMs = (ms = 550) => (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : ms);
 
-function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack, typed, onTyped }: { typed?: TypedAsk; onTyped?: () => void; idx: Index; focus?: Focus; onStart?: () => void; onExplore?: (fileId: string) => void; store?: { current: Map<number, CanvasSnap> }; onBack?: () => void; onTree?: () => void; canBack?: boolean }) {
+function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack, typed, onTyped, onPersist, restore }: { typed?: TypedAsk; onTyped?: () => void; onPersist?: (c: SavedCanvas | null) => void; restore?: { nonce: number; data: SavedCanvas }; idx: Index; focus?: Focus; onStart?: () => void; onExplore?: (fileId: string) => void; store?: { current: Map<number, CanvasSnap> }; onBack?: () => void; onTree?: () => void; canBack?: boolean }) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<CardData>>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const nodesRef = useRef(nodes); nodesRef.current = nodes;
@@ -65,6 +68,8 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
     undoStack.current = [...undoStack.current, { nodes: nodesRef.current, edges: edgesRef.current, trail: trailRef.current }].slice(-UNDO_MAX);
     setUndoDepth(undoStack.current.length);
   }, []);
+  const blastRef = useRef<(id: string) => void>(() => {});
+  const onBlastS = useCallback((id: string) => blastRef.current(id), []);   // 💥 on a row (stable, so boxes need no rebuilding)
   const cbs = useRef<Record<string, unknown>>({});                  // the current click handlers (boxes brought back from a snapshot get these, not their old ones)
   const vpRef = useRef<Viewport | undefined>(undefined);                           // where the camera is
   const viewOnMount = useRef<Viewport | undefined>(undefined);                     // camera to start with when a saved canvas comes back (else: fit everything)
@@ -113,7 +118,11 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
   const pageRef = useRef<Page>('files'); pageRef.current = page;
   const vps = useRef<Partial<Record<Page, Viewport>>>({});           // the camera of each page
   const [askFiles, setAskFiles] = useState<{ dirId: string; ids: string[] }>();
-  const [impact, setImpact] = useState<ImpactAsk>();                          // the Impact page: "what breaks if I change X" / "how does A reach B"
+  const [tabs, setTabs] = useState<ImpactAsk[]>([]);                              // the Impact page can hold up to MAX_IMPACTS questions, one tab each
+  const [tabIdx, setTabIdx] = useState(0);
+  const impact: ImpactAsk | undefined = tabs[tabIdx];                            // the one on show: "what breaks if I change X" / "how does A reach B"
+  const tabsRef = useRef({ tabs, tabIdx }); tabsRef.current = { tabs, tabIdx };
+  const askLabel = (a: ImpactAsk) => (a.kind === 'blast' ? idx.byId.get(a.target)?.name ?? a.target : a.kind === 'path' ? `${idx.byId.get(a.from)?.name ?? a.from} → ${idx.byId.get(a.to)?.name ?? a.to}` : 'error');
   const impactRef = useRef<ImpactAsk | undefined>(undefined); impactRef.current = impact;
   const [errText, setErrTextState] = useState(keptError);                         // the Error page: the pasted trace ...
   const setErrText = useCallback((t: string) => { keptError = t; setErrTextState(t); }, []);
@@ -316,7 +325,7 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
       const y = Math.max(colYLeft.current.get(x) ?? -Infinity, target.position.y);
       const rows = (idx.imports.get(importerId)?.length ?? 0) + (idx.uses.get(importerId)?.length ?? 0);
       colYLeft.current.set(x, y + 190 + Math.min(rows, 14) * 30 + 40);
-      const nn: Node<CardData> = { id: importerId, type: 'file', position: { x, y }, data: { idx, fileId: importerId, onOpen: openRef.current, onOpenImporter: openImporter, onClose: closeBox, onExpand: expandStable, onCode: setCode, onPeek: setPeek } };
+      const nn: Node<CardData> = { id: importerId, type: 'file', position: { x, y }, data: { idx, fileId: importerId, onOpen: openRef.current, onOpenImporter: openImporter, onClose: closeBox, onExpand: expandStable, onCode: setCode, onPeek: setPeek, onBlast: onBlastS } };
       nodesRef.current = [...nodesRef.current.map(n => (n.selected ? { ...n, selected: false } : n)), { ...nn, selected: true }];
       setNodes(nodesRef.current);
       exploreRef.current?.(importerId);
@@ -349,7 +358,7 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
       const rows = (idx.imports.get(id)?.length ?? 0) + (idx.uses.get(id)?.length ?? 0);
       colY.current.set(x, y + 190 + Math.min(rows, 14) * 30 + 40);
       const pos = { x, y };
-      const data: CardData = { idx, fileId: id, onOpen: open, onOpenImporter: openImporter, onClose: closeBox, onExpand: expandStable, onCode: setCode, onPeek: setPeek, highlightSym };
+      const data: CardData = { idx, fileId: id, onOpen: open, onOpenImporter: openImporter, onClose: closeBox, onExpand: expandStable, onCode: setCode, onPeek: setPeek, onBlast: onBlastS, highlightSym };
       const nn: Node<CardData> = { id, type: 'file', position: pos, data };
       nodesRef.current = [...nodesRef.current.map(n => (n.selected ? { ...n, selected: false } : n)), { ...nn, selected: true }];
       setNodes(nodesRef.current);                                          // the newest box is where you are: it gets the halo
@@ -371,7 +380,7 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
   }, [idx, setNodes, addArrow, record, settleCamera, highlight, pushUndo]);
 
   openRef.current = open;
-  cbs.current = { onOpen: open, onOpenImporter: openImporter, onClose: closeBox, onExpand: expandStable, onCode: setCode, onPeek: setPeek, ...folderCbs };
+  cbs.current = { onOpen: open, onOpenImporter: openImporter, onClose: closeBox, onExpand: expandStable, onCode: setCode, onPeek: setPeek, onBlast: onBlastS, ...folderCbs };
 
   // ---------- folders: a folder (or the whole project) as panels of small file boxes ----------
   const rootOf = () => nodesRef.current.find(n => n.type === 'folder' && folderData(n).isRoot)?.id;
@@ -491,13 +500,18 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
   // ---------- impact: what breaks if I change X / how does A reach B ----------
   const enterImpact = useCallback((m: ImpactAsk) => {
     if (pageRef.current !== 'impact' && pageRef.current !== 'error') prevPage.current = pageRef.current;
-    setImpact(m); setExpandedLayers(new Set()); setHoverImpact(undefined); setCode(undefined);
+    const cur = tabsRef.current.tabs, at = cur.findIndex(x => sameAsk(x, m));
+    if (at >= 0) setTabIdx(at);                                                  // already asked: just show that tab
+    else { let next = [...cur, m]; if (next.length > MAX_IMPACTS) next = next.slice(next.length - MAX_IMPACTS); tabsRef.current = { tabs: next, tabIdx: next.length - 1 }; setTabs(next); setTabIdx(next.length - 1); }   // a fourth question replaces the oldest
+    setExpandedLayers(new Set()); setHoverImpact(undefined); setCode(undefined);
     switchPage('impact');
   }, [switchPage]);
   const startBlast = useCallback((id: string) => {
+    const again = tabsRef.current.tabs.some(x => sameAsk(x, { kind: 'blast', target: id }));
     enterImpact({ kind: 'blast', target: id });
-    if (moveMs() > 0) setRadar({ name: idx.byId.get(id)?.name ?? id, blips: blastRadius(queryIndex(idx), id).layers.flat().length });   // (not with reduced motion)
+    if (!again && moveMs() > 0) setRadar({ name: idx.byId.get(id)?.name ?? id, blips: blastRadius(queryIndex(idx), id).layers.flat().length });   // (not with reduced motion)
   }, [enterImpact, idx]);
+  blastRef.current = startBlast;
   const startPath = useCallback((from: string, to: string) => enterImpact({ kind: 'path', from, to }), [enterImpact]);
   /** The Error page: show it (keeping where we came from, so ← goes back there). */
   const enterError = useCallback(() => {
@@ -506,9 +520,13 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
     switchPage('error');
   }, [switchPage]);
   const pasteError = useCallback((text: string) => { setErrText(text); setHoverImpact(undefined); setCode(undefined); }, [setErrText]);
-  const closeImpact = useCallback(() => {
-    setImpact(undefined); setRadar(undefined);
-    if (pageRef.current === 'impact') switchPage(prevPage.current === 'impact' || prevPage.current === 'error' ? 'files' : prevPage.current);
+  /** Close one Impact tab (the one on show by default); with the last one gone, the page goes back to where it came from. */
+  const closeImpact = useCallback((i: number = tabsRef.current.tabIdx) => {
+    const cur = tabsRef.current.tabs, next = cur.filter((_, k) => k !== i);
+    const idxNow = Math.min(Math.max(tabsRef.current.tabIdx > i ? tabsRef.current.tabIdx - 1 : tabsRef.current.tabIdx, 0), Math.max(next.length - 1, 0));
+    tabsRef.current = { tabs: next, tabIdx: idxNow };
+    setTabs(next); setTabIdx(idxNow); setExpandedLayers(new Set()); setRadar(undefined);
+    if (!next.length && pageRef.current === 'impact') switchPage(prevPage.current === 'impact' || prevPage.current === 'error' ? 'files' : prevPage.current);
   }, [switchPage]);
   /** Click a box on the Impact page: its file opens as a full box on the Files page (with the function's row flashing). */
   const openFromImpact = useCallback((real: string) => {
@@ -639,13 +657,65 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
   }, [undo]);
   useEffect(() => { document.querySelector('.trail .stop.cur')?.scrollIntoView({ inline: 'nearest', block: 'nearest' }); }, [trail.index, trail.stops.length]);
 
+  /** A canvas kept on disk, as boxes again: the boxes you opened (where you left them), their arrows, the folders opened on the Map. */
+  const fromSaved = (s: SavedCanvas): CanvasSnap | undefined => {
+    const fileNodes = s.files.filter(f => idx.byId.has(f.id)).map(f => ({ id: f.id, type: 'file', position: { x: f.x, y: f.y }, data: { fileId: f.id, idx } })) as unknown as Node<CardData>[];
+    const ids = new Set(fileNodes.map(n => n.id));
+    const edges: Edge[] = s.links.filter(l => ids.has(l.s) && ids.has(l.t)).map(l => ({
+      id: l.id, source: l.s, sourceHandle: l.sh, target: l.t, targetHandle: l.th, animated: false,
+      style: { stroke: colorOf(idx.byId.get(l.t)!), strokeWidth: 2.5, ...(l.d ? { strokeDasharray: '8 6' } : {}) },
+    }));
+    const root = s.folders && idx.byId.has(s.folders.root) ? s.folders.root : undefined;
+    const folderNodes = root ? makeFolderNodes(root, new Map(s.folders!.open.filter(([d]) => idx.byId.has(d)).map(([d, l]) => [d, l ?? undefined]))) : [];
+    const nodes = [...folderNodes, ...fileNodes];
+    if (!nodes.length) return undefined;
+    const page: Page = s.page === 'map' && !root ? 'files' : s.page;
+    const v = (a?: [number, number, number]): Viewport | undefined => (a ? { x: a[0], y: a[1], zoom: a[2] } : undefined);
+    const views: Partial<Record<Page, Viewport>> = {};
+    if (s.views?.map) views.map = v(s.views.map)!;
+    if (s.views?.files) views.files = v(s.views.files)!;
+    return { nodes, edges, trail: { stops: s.trail.stops.filter(x => idx.byId.has(x.id)), index: s.trail.index }, undo: [], page, views, view: views[page] };
+  };
+  /** The canvas as plain ids and numbers, for keeping across a reload. `undefined`: nothing to say yet (no canvas started); `null`: it was cleared. */
+  const serialize = (): SavedCanvas | null | undefined => {
+    const f = rooted.current;
+    if (!f) return undefined;
+    const ns = nodesRef.current;
+    if (!ns.length) return null;
+    const files = ns.filter(n => n.type === 'file').slice(0, 500).map(n => ({ id: n.id, x: Math.round(n.position.x), y: Math.round(n.position.y) }));
+    const ids = new Set(files.map(x => x.id));
+    const links = edgesRef.current.filter(e => ids.has(e.source) && ids.has(e.target) && e.sourceHandle && e.targetHandle).slice(0, 3000)
+      .map(e => ({ id: e.id, s: e.source, sh: e.sourceHandle!, t: e.target, th: e.targetHandle!, ...((e.style as { strokeDasharray?: string } | undefined)?.strokeDasharray ? { d: 1 as const } : {}) }));
+    const root = rootOf();
+    const shown: Page = pageRef.current === 'map' || pageRef.current === 'files' ? pageRef.current : prevPage.current === 'map' || prevPage.current === 'files' ? prevPage.current : 'files';
+    const cam = (p: Page): [number, number, number] | undefined => { const w = (p === pageRef.current ? vpRef.current : undefined) ?? vps.current[p]; return w ? [Math.round(w.x), Math.round(w.y), Math.round(w.zoom * 1000) / 1000] : undefined; };
+    const views: NonNullable<SavedCanvas['views']> = {};
+    const m = cam('map'), fl = cam('files');
+    if (m) views.map = m; if (fl) views.files = fl;
+    return {
+      v: 1, focus: { id: f.id, ...(f.sym ? { sym: f.sym } : {}) }, page: root || shown === 'files' ? shown : 'files',
+      trail: { stops: trailRef.current.stops.slice(0, 40), index: Math.max(trailRef.current.index, 0) }, files, links,
+      ...(root ? { folders: { root, open: [...expandedNow()].map(([d, l]) => [d, l ?? null] as [string, string[] | null]) } } : {}), views,
+    };
+  };
+  // keep the canvas on disk a moment after anything changes, so a reload (or restarting codemap) brings it back
+  const persistTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const persistNow = () => { clearTimeout(persistTimer.current); persistTimer.current = undefined; const s = serialize(); if (s !== undefined) onPersist?.(s); };
+  const persistNowRef = useRef(persistNow); persistNowRef.current = persistNow;
+  useEffect(() => {
+    if (!onPersist) return;
+    clearTimeout(persistTimer.current);
+    persistTimer.current = setTimeout(() => persistNowRef.current(), 900);
+  }, [nodes, edges, trail, page]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { if (persistTimer.current) persistNowRef.current(); }, []);       // leaving the tab: write what is pending
+
   /** Keep the canvas on screen (boxes, arrows, path, undo steps, camera) so coming back to this file finds it as you left it. */
   const saveCanvas = useCallback(() => {
     const f = rooted.current, m = store?.current;
     if (!f || !m) return;
     m.delete(f.nonce);
     if (!nodesRef.current.length) return;
-    m.set(f.nonce, { nodes: nodesRef.current, edges: edgesRef.current, trail: trailRef.current, undo: undoStack.current, view: vpRef.current, page: pageRef.current, views: vps.current, impact: impactRef.current, before: prevPage.current });
+    m.set(f.nonce, { nodes: nodesRef.current, edges: edgesRef.current, trail: trailRef.current, undo: undoStack.current, view: vpRef.current, page: pageRef.current, views: vps.current, impacts: tabsRef.current.tabs, impactIdx: tabsRef.current.tabIdx, before: prevPage.current });
     while (m.size > STORE_MAX) m.delete(m.keys().next().value as number);
   }, [store]);
   useEffect(() => saveCanvas, [saveCanvas]);                               // leaving the tab
@@ -654,7 +724,7 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
   useEffect(() => {
     if (!focus) return;
     saveCanvas();                                                          // the canvas we are leaving, if a different file was picked
-    const saved = store?.current.get(focus.nonce);
+    const saved = store?.current.get(focus.nonce) ?? (restore && restore.nonce === focus.nonce ? fromSaved(restore.data) : undefined);   // (after a reload: the canvas kept on disk)
     if (saved) {
       const r = revive(saved.nodes, saved.edges);
       if (r.nodes.length) {
@@ -662,7 +732,7 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
         nodesRef.current = r.nodes; setNodes(r.nodes); setEdges(r.edges);
         setTrail(saved.trail); undoStack.current = saved.undo; setUndoDepth(saved.undo.length); lastSnap.current = 0;
         rebuildCols(r.nodes);
-        const pg = saved.page ?? 'files'; setImpact(saved.impact); setExpandedLayers(new Set()); if (saved.before) prevPage.current = saved.before; setPage(pg); pageRef.current = pg; vps.current = saved.views ?? {};
+        const pg = saved.page ?? 'files'; { const ts = saved.impacts ?? (saved.impact ? [saved.impact] : []); setTabs(ts); setTabIdx(Math.min(saved.impactIdx ?? 0, Math.max(ts.length - 1, 0))); } setExpandedLayers(new Set()); if (saved.before) prevPage.current = saved.before; setPage(pg); pageRef.current = pg; vps.current = saved.views ?? {};
         viewOnMount.current = vps.current[pg] ?? saved.view; vpRef.current = viewOnMount.current;
         rooted.current = focus;
         return;
@@ -688,7 +758,7 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
         const p = rf.screenToFlowPosition({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
         rf.setCenter(p.x, p.y, { zoom: 1, duration: moveMs(400) });
       }, 500);
-    if (new URLSearchParams(location.search).get('expand')) setTimeout(() => [...document.querySelectorAll<HTMLButtonElement>('.open-all')].find(b => b.textContent === 'open all')?.click(), 300);
+    if (new URLSearchParams(location.search).get('expand')) setTimeout(() => [...document.querySelectorAll<HTMLButtonElement>('.open-all')].find(b => b.textContent?.startsWith('open all'))?.click(), 300);
   }, [focus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // a question typed in the search box ("blast X", "path A B"): shown on the Impact page of this canvas (after the canvas itself is in place)
@@ -703,19 +773,19 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
   const activeFile = hoverFile ?? pinned;
   const visibleIds = useMemo(() => new Set(nodes.filter(n => n.type === 'folder' || n.type === 'mini').map(n => n.id)), [nodes]);
   const pill = useMemo(() => {
-    const related = new Map<string, 'uses' | 'usedBy' | 'both'>(), edges: Edge[] = [];
+    const related = new Map<string, 'uses' | 'usedBy' | 'both'>(), boxes = new Map<string, 'uses' | 'usedBy' | 'both'>();
     if (activeFile && visibleIds.has(miniId(activeFile))) {
       const g = fileGraph(idx), a = miniId(activeFile);
-      for (const t of g.deps.get(activeFile) ?? []) related.set(t, 'uses');
-      for (const t of g.rdeps.get(activeFile) ?? []) related.set(t, related.has(t) ? 'both' : 'usedBy');
-      const add = (id: string, source: string, target: string, color: string) => {
-        if (source !== target && edges.length < 200 && !edges.some(e => e.id === id)) edges.push({ id, source, sourceHandle: 's:head', target, targetHandle: 't:file', animated: false, zIndex: 1, style: { stroke: color, strokeWidth: 2.5 } });
-      };
-      for (const t of g.deps.get(activeFile) ?? []) { const r = representative(idx, t, visibleIds); if (r) add(`pill:${a}>${r}`, a, r, '#2f80ed'); }
-      for (const t of g.rdeps.get(activeFile) ?? []) { const r = representative(idx, t, visibleIds); if (r) add(`pill:${r}>${a}`, r, a, '#a855f7'); }
+      const mark = (m: Map<string, 'uses' | 'usedBy' | 'both'>, id: string, k: 'uses' | 'usedBy') => m.set(id, m.has(id) && m.get(id) !== k ? 'both' : k);
+      for (const [set, k] of [[g.deps.get(activeFile), 'uses'], [g.rdeps.get(activeFile), 'usedBy']] as const)
+        for (const t of set ?? []) {
+          const r = representative(idx, t, visibleIds);               // the small box, or the folder (chip / panel) that holds the file when it is not drawn
+          if (!r || r === a) continue;
+          if (r === miniId(t)) mark(related, t, k); else mark(boxes, r.replace(/^dir:/, 'dir:'), k);
+        }
     }
-    const state: PillState = { active: activeFile, related, opened: new Set(nodes.filter(n => n.type === 'file').map(n => n.id)) };
-    return { state, edges };
+    const state: PillState = { active: activeFile, related, boxes, opened: new Set(nodes.filter(n => n.type === 'file').map(n => n.id)) };
+    return { state };
   }, [activeFile, visibleIds, idx, nodes]);
 
   // what's drawn: a hovered row lights up its box and arrow; a clicked row keeps its arrow bright and quiets the others
@@ -737,10 +807,17 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
   };
   const goBack = () => { if (page === 'impact' || page === 'error') switchPage(prevPage.current === 'impact' || prevPage.current === 'error' ? 'files' : prevPage.current); else if (!hasFolders) onBack?.(); else if (page === 'files') switchPage('map'); else onTree?.(); };
   const flowAsk = page === 'error' ? errAsk : impact;                   // what the canvas shows: the Error page's trace, or the Impact page's question
+  const [testNote, setTestNote] = useState(false);                 // "test files are hidden": shown for 5 seconds each time an Impact answer opens
+  useEffect(() => {
+    if (page !== 'impact' || !impact || !idx.full || radar) { setTestNote(false); return; }          // (the 5 seconds start once the radar is gone)
+    setTestNote(true);
+    const t = setTimeout(() => setTestNote(false), 5000);
+    return () => clearTimeout(t);
+  }, [page, impact, !!idx.full, !!radar]);                                   // eslint-disable-line react-hooks/exhaustive-deps
   const impactLayout = useMemo(() => {
     if (!flowAsk) return undefined;
     const ix = queryIndex(idx);
-    return flowAsk.kind === 'blast' ? layoutBlast(ix, blastRadius(ix, flowAsk.target), expandedLayers)
+    return flowAsk.kind === 'blast' ? layoutBlast(ix, idx.full ? withoutTestHits(ix, blastRadius(ix, flowAsk.target)) : blastRadius(ix, flowAsk.target), expandedLayers)
       : flowAsk.kind === 'trace' ? layoutTrace(ix, flowAsk.frames, flowAsk.skipped)
       : layoutPath(ix, pathBetween(ix, flowAsk.from, flowAsk.to), flowAsk.from, flowAsk.to);
   }, [flowAsk, idx, expandedLayers]);
@@ -769,6 +846,7 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
     return { nodes: impactBoxes, edges, state: { hover: hoverImpact, chain } as ImpactState };
   }, [flowAsk, impactLayout, impactBoxes, hoverImpact]);
   impactNodesRef.current = (impactFlow?.nodes ?? []) as Node<CardData>[];
+  useEffect(() => { if (pageRef.current === 'impact') setTimeout(() => fitBelowBar(undefined, 0, impactNodesRef.current), 80); }, [tabIdx, tabs.length]); // eslint-disable-line react-hooks/exhaustive-deps   // another Impact tab: bring its boxes into view
   const example = useMemo(() => exampleTrace(queryIndex(idx)), [idx]);
   // Error page: paste anywhere on the page (not just into the box); and when a new trace arrives, bring its boxes into view
   useEffect(() => {
@@ -785,18 +863,19 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
   const hasFolders = nodes.some(n => n.type === 'folder'), fileCount = nodes.filter(n => n.type === 'file').length;
   const pageNodes = useMemo(() => nodes.filter(n => (page === 'map' ? n.type === 'folder' || n.type === 'mini' : page === 'files' ? n.type === 'file' : false)), [nodes, page]);
   const shownNodes = useMemo(() => (peek ? pageNodes.map(n => (n.id === peek.box ? { ...n, className: 'peek' } : n)) : pageNodes), [pageNodes, peek]);
-  const shownEdges = useMemo(() => (page === 'map' ? pill.edges : edges.map(e => {
+  const shownEdges = useMemo(() => (page === 'map' ? [] : edges.map(e => {                // (no lines on the Map: the rings on the related boxes say it, and lines only cut across other boxes)
     if (e.id === active?.edge || e.id === peek?.edge) return { ...e, style: { ...e.style, strokeWidth: 4.5, opacity: 1 } };
     if (active?.edge) return { ...e, style: { ...e.style, opacity: 0.22 } };
     return e;
-  })), [edges, active, peek, pill.edges, page]);
+  })), [edges, active, peek, page]);
 
-  if (!focus || nodes.length === 0) return (
+  if ((!focus || nodes.length === 0) && page !== 'error' && !(page === 'impact' && impact)) return (
     <div className="msg"><span className="big">{focus ? '✨' : '👈'}</span>
       <b>{focus ? 'All clear!' : 'Nothing open yet.'}</b><br />
       Pick a file in the 🌳 Tree tab, or press <b>/</b> to search, and its connections will appear here.
       {canBack && <><br /><button className="tool back" style={{ marginTop: 14 }} onClick={onBack} title="Back to the previous tab (Alt+←)"><BackIcon /> Back</button></>}
       {undoDepth > 0 && <><br /><button className="tool undo" style={{ marginTop: 14 }} onClick={undo} title="Bring back what you just cleared (Ctrl+Z)"><UndoIcon /> Undo</button></>}
+      <br /><button className="tool" style={{ marginTop: 14 }} onClick={enterError} title="Paste a stack trace and see where it went wrong">🧯 Paste an error instead</button>
       {onStart && <><br /><button className="tool" style={{ marginTop: 14 }} onClick={onStart}>🏠 Not sure where to start?</button></>}</div>
   );
   return (
@@ -808,7 +887,7 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
         onPaneClick={() => { setActive(undefined); setPinned(undefined); nodesRef.current = nodesRef.current.map(n => (n.selected ? { ...n, selected: false } : n)); setNodes(nodesRef.current); }}
         defaultEdgeOptions={{ interactionWidth: 0, focusable: false }}   // arrows aren't clickable: their invisible hit area must not cover box headers
         onNodeDragStart={pushUndo} onNodesChange={handleNodesChange} onEdgesChange={onEdgesChange} autoPanOnNodeDrag={false}
-        fitView={!viewOnMount.current} defaultViewport={viewOnMount.current} onMoveEnd={(_, vp) => { vpRef.current = vp; vps.current[pageRef.current] = vp; }} minZoom={0.2} proOptions={{ hideAttribution: true }}>
+        fitView={!viewOnMount.current} defaultViewport={viewOnMount.current} onMoveEnd={(_, vp) => { vpRef.current = vp; vps.current[pageRef.current] = vp; if (onPersist) { clearTimeout(persistTimer.current); persistTimer.current = setTimeout(() => persistNowRef.current(), 900); } }} minZoom={0.2} proOptions={{ hideAttribution: true }}>
         <Background gap={24} />
         <Controls showInteractive={false} showFitView={false} />
       </ReactFlow>
@@ -816,9 +895,12 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
       </ImpactContext.Provider>
       </PillContext.Provider>
       {page === 'impact' && impactLayout && impact && (
-        <div className="impact-banner">
-          {impact.kind === 'blast' && <>If you change <b>{impactLayout.nodes[0]?.label}</b>:<br /></>}
-          <b>{impactLayout.headline}</b>{impactLayout.detail && <small>{impactLayout.detail}</small>}
+        <div className="impact-top">
+          <div className="impact-banner">
+            {impact.kind === 'blast' && <>If you change <b>{impactLayout.nodes[0]?.label}</b>:<br /></>}
+            <b>{impactLayout.headline}</b>{impactLayout.detail && <small>{impactLayout.detail}</small>}
+          </div>
+          {testNote && <div className="impact-note" role="status"><span>Test files are hidden by default. Enable in Filters to see them too.</span><button aria-label="Close" title="Close" onClick={() => setTestNote(false)}>✕</button></div>}
         </div>
       )}
       {page === 'error' && (
@@ -857,6 +939,9 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
           </div>
         </div>
       )}
+      {page === 'map' && activeFile && pill.state.related.size + pill.state.boxes.size > 0 && (
+        <div className="map-legend" aria-label="What the rings mean"><span><i style={{ background: '#2f80ed' }} /> uses</span><span><i style={{ background: '#a855f7' }} /> used by</span><span><i style={{ background: '#2dbf64' }} /> both</span></div>
+      )}
       {page === 'files' && hasFolders && fileCount === 0 && (
         <div className="page-empty"><b>No files opened yet.</b><br />Click a file on the Map, or press “open files” on a folder.<br />
           <button className="tool" style={{ marginTop: 12 }} onClick={() => switchPage('map')}>Go to the Map</button></div>
@@ -871,7 +956,13 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
           <div className="pageswitch" role="tablist" aria-label="Page">
             {hasFolders && <button role="tab" aria-selected={page === 'map'} className={page === 'map' ? 'on' : ''} onClick={() => switchPage('map')}>Map</button>}
             <button role="tab" aria-selected={page === 'files'} className={page === 'files' ? 'on' : ''} onClick={() => switchPage('files')}>Files{fileCount > 0 && <small>{fileCount}</small>}</button>
-            {impact && <button role="tab" aria-selected={page === 'impact'} className={page === 'impact' ? 'on' : ''} onClick={() => switchPage('impact')}>Impact<span className="x" role="button" aria-label="Close the Impact page" title="Close" onClick={e => { e.stopPropagation(); closeImpact(); }}>✕</span></button>}
+            {tabs.map((ask, i) => (
+              <button key={i} role="tab" aria-selected={page === 'impact' && i === tabIdx} className={`itab ${page === 'impact' && i === tabIdx ? 'on' : ''}`}
+                title={askLabel(ask)} onClick={() => { setTabIdx(i); setExpandedLayers(new Set()); switchPage('impact'); if (pageRef.current === 'impact') setTimeout(() => fitBelowBar(undefined, 0, impactNodesRef.current), 80); }}>
+                {tabs.length > 1 ? `Impact · ${askLabel(ask)}` : 'Impact'}
+                <span className="x" role="button" aria-label="Close this Impact tab" title="Close" onClick={e => { e.stopPropagation(); closeImpact(i); }}>✕</span>
+              </button>
+            ))}
             <button role="tab" aria-selected={page === 'error'} className={page === 'error' ? 'on' : ''} onClick={enterError} title="Paste an error and see where it went wrong">Error</button>
           </div>
         )}
@@ -910,6 +1001,6 @@ function Inner({ idx, focus, onStart, onExplore, store, onBack, onTree, canBack,
   );
 }
 
-export function RelationsView(p: { typed?: TypedAsk; onTyped?: () => void; idx: Index; focus?: Focus; onStart?: () => void; onExplore?: (fileId: string) => void; store?: { current: Map<number, CanvasSnap> }; onBack?: () => void; onTree?: () => void; canBack?: boolean }) {
+export function RelationsView(p: { typed?: TypedAsk; onTyped?: () => void; onPersist?: (c: SavedCanvas | null) => void; restore?: { nonce: number; data: SavedCanvas }; idx: Index; focus?: Focus; onStart?: () => void; onExplore?: (fileId: string) => void; store?: { current: Map<number, CanvasSnap> }; onBack?: () => void; onTree?: () => void; canBack?: boolean }) {
   return <div className="flow"><ReactFlowProvider><Inner {...p} /></ReactFlowProvider></div>;
 }

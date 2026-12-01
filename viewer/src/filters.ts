@@ -6,6 +6,7 @@ export interface Filters {
   // tree
   hideLangs: string[];       // language names to hide; 'other' = files that aren't code (json, md, ...)
   treeText: string;          // keep only files whose path contains this
+  showTests: boolean;        // test files in the Tree (off by default: they are not what you read first)
   // relations
   showStd: boolean;          // show the built-in libraries group on boxes
   showExternal: boolean;     // the 📦 Packages list on boxes: libraries a file imports from outside the project (off by default)
@@ -25,7 +26,7 @@ export interface Filters {
 }
 
 export const DEFAULT_FILTERS: Filters = {
-  hideLangs: [], treeText: '', showStd: false, showExternal: false, showSamePkg: true, showInside: false, showUsedBy: false, showSource: false, showDebug: false, showLines: false, groupByFile: false,
+  hideLangs: [], treeText: '', showTests: false, showStd: false, showExternal: false, showSamePkg: true, showInside: false, showUsedBy: false, showSource: false, showDebug: false, showLines: false, groupByFile: false,
   hideMethods: [], showUnmatched: true, showExternalApi: true, apiText: '',
 };
 
@@ -38,6 +39,6 @@ export function loadFilters(): Filters {
 }
 export function saveFilters(f: Filters) { setProject({ filters: { ...f, v: 2 } as unknown as Record<string, unknown> }); }
 export const activeCount = (f: Filters, tab: 'tree' | 'relations' | 'api') =>
-  tab === 'tree' ? f.hideLangs.length + (f.treeText ? 1 : 0)
-  : tab === 'relations' ? [f.showExternal, f.showStd, f.showInside, f.showUsedBy, f.showSource, f.showDebug, f.showLines, f.groupByFile].filter(Boolean).length + (f.showSamePkg ? 0 : 1)
-  : f.hideMethods.length + (f.showUnmatched ? 0 : 1) + (f.showExternalApi ? 0 : 1) + (f.apiText ? 1 : 0);
+  tab === 'tree' ? f.hideLangs.length + (f.treeText ? 1 : 0) + (f.showTests ? 1 : 0)
+  : tab === 'relations' ? [f.showExternal, f.showStd, f.showInside, f.showUsedBy, f.showSource, f.showDebug, f.showLines, f.groupByFile].filter(Boolean).length + (f.showSamePkg ? 0 : 1) + (f.showTests ? 1 : 0)
+  : f.hideMethods.length + (f.showUnmatched ? 0 : 1) + (f.showExternalApi ? 0 : 1) + (f.apiText ? 1 : 0) + (f.showTests ? 1 : 0);

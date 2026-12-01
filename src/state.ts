@@ -1,3 +1,4 @@
+import { sanitizeCanvas, type SavedCanvas } from './shared/canvas.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -21,6 +22,7 @@ export interface ProjectState {
   filters?: Record<string, unknown>;
   explored?: string[];
   celebrated?: string[];
+  canvas?: SavedCanvas | null;          // the Relations canvas, kept across a reload (null: cleared)
   startDismissed?: boolean;
 }
 export interface SavedState { global: GlobalPrefs; project: ProjectState; meta: { root: string } }
@@ -48,6 +50,7 @@ export function sanitize(body: unknown): { global: GlobalPrefs; project: Project
 
   if ('explored' in p) { const l = strList(p.explored); if (!l) return 'explored must be a list of strings'; project.explored = l; }
   if ('celebrated' in p) { const l = strList(p.celebrated, 5000); if (!l) return 'celebrated must be a list of strings'; project.celebrated = l; }
+  if ('canvas' in p) { if (p.canvas === null) project.canvas = null; else { const c = sanitizeCanvas(p.canvas); if (typeof c === 'string') return c; project.canvas = c; } }
   if ('startDismissed' in p) { if (typeof p.startDismissed !== 'boolean') return 'startDismissed must be true or false'; project.startDismissed = p.startDismissed; }
   if ('filters' in p) {
     const f = p.filters;
@@ -62,7 +65,7 @@ export function sanitize(body: unknown): { global: GlobalPrefs; project: Project
   return { global, project };
 }
 
-const hashOf = (projectDir: string) => {
+export const hashOf = (projectDir: string) => {
   let real = projectDir;
   try { real = realpathSync(projectDir); } catch { /* keep as given */ }
   return createHash('sha256').update(real).digest('hex').slice(0, 20);

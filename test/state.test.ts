@@ -119,3 +119,21 @@ test('sanitize keeps every filter option the viewer has (a missing one would sil
   assert.match(String(sanitize({ project: { filters: { v: 'two' } } })), /filters\.v/);
   assert.match(String(sanitize({ project: { filters: { v: 1.5 } } })), /filters\.v/);
 });
+
+test('a saved canvas is validated (types, sizes), saved per project, and null clears it', async () => {
+  const canvas = { v: 1, focus: { id: 'file:a.py' }, page: 'files', trail: { stops: [{ id: 'file:a.py' }], index: 0 }, files: [{ id: 'file:a.py', x: 10.4, y: 20 }], links: [{ id: 'a:s:b->b', s: 'file:a.py', sh: 's:b', t: 'file:b.py', th: 't:file', d: 1 }], folders: { root: 'dir:.', open: [['dir:.', null], ['dir:sub', ['file:sub/x.py']]] }, views: { files: [1, 2, 0.8] } };
+  const ok = sanitize({ project: { canvas } }) as { project: { canvas?: { files: { x: number }[] } } };
+  assert.equal(ok.project.canvas?.files[0].x, 10, 'numbers are rounded');
+  for (const bad of [{ ...canvas, v: 2 }, { ...canvas, page: 'impact' }, { ...canvas, files: [{ id: 'x', x: 'a', y: 1 }] }, { ...canvas, files: Array.from({ length: 501 }, (_, i) => ({ id: `f${i}`, x: 0, y: 0 })) },
+                     { ...canvas, links: [{ id: 1 }] }, { ...canvas, folders: { root: 'dir:.', open: [['dir:.', 'no']] } }, { ...canvas, views: { files: [1, 2] } }, 'text'])
+    assert.equal(typeof sanitize({ project: { canvas: bad } }), 'string', `refused: ${JSON.stringify(bad).slice(0, 60)}`);
+  const s = await up(project('canvas/app'));
+  try {
+    assert.equal((await put(s.url, { project: { canvas } })).status, 200);
+    assert.equal((await get(s.url)).project.canvas.links[0].d, 1);
+    assert.equal((await put(s.url, { project: { canvas: { v: 1 } } })).status, 400, 'a bad canvas changes nothing');
+    assert.equal((await get(s.url)).project.canvas.focus.id, 'file:a.py');
+    assert.equal((await put(s.url, { project: { canvas: null } })).status, 200);
+    assert.equal((await get(s.url)).project.canvas, null, 'null clears it');
+  } finally { s.server.close(); }
+});

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execSync, spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:net';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { openBrowser, openCommand, serveWithFallback } from '../src/launch.js';
 
 const CLI = join(process.cwd(), 'dist/cli.js');
@@ -148,4 +148,104 @@ test('`codemap missing` lists imports that cannot work and exits 3 (like a linte
   const good = await run(['missing', '--dir', 'test/fixtures/calls']);
   assert.equal(good.code, 0, good.out);
   assert.match(good.out, /\(0\)[\s\S]*\(0\)[\s\S]*\(0\)[\s\S]*\(0\)/);
+});
+
+test('`codemap context` prints the project map; --write puts it between markers (the rest of the file is untouched, twice is the same as once); --check says if it is stale', async () => {
+  const { cpSync, mkdirSync, readFileSync: read, rmSync: rm, writeFileSync: write } = await import('node:fs');
+  const dir = 'test/.tmp-cli/context';
+  rm(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true }); cpSync('test/fixtures/calls', dir, { recursive: true });
+  const map = await run(['context', '--dir', dir]);
+  assert.equal(map.code, 0); assert.match(map.out, /^## Project map: context/);
+  const small = await run(['context', '--dir', dir, '--budget', '150']);
+  assert.ok(small.out.length < map.out.length, 'a smaller budget is smaller');
+  assert.equal((await run(['context', '--dir', dir, '--budget', '5'])).code, 1, 'a silly budget is refused');
+  write(`${dir}/AGENTS.md`, '# My notes\n\nKeep tests fast.\n');
+  const w = await run(['context', '--dir', dir, '--write', 'AGENTS.md']);
+  assert.match(w.out, /AGENTS\.md: updated the project map/);
+  const after = read(`${dir}/AGENTS.md`, 'utf8');
+  assert.ok(after.startsWith('# My notes\n\nKeep tests fast.\n') && after.includes('<!-- codemap:start') && after.includes('<!-- codemap:end -->'));
+  assert.match((await run(['context', '--dir', dir, '--write', 'AGENTS.md'])).out, /already up to date/);
+  assert.equal(read(`${dir}/AGENTS.md`, 'utf8'), after, 'no change the second time');
+  assert.equal((await run(['context', '--dir', dir, '--check', 'AGENTS.md'])).code, 0);
+  write(`${dir}/brand_new.py`, 'def fresh():\n    return 1\n');
+  const stale = await run(['context', '--dir', dir, '--check', 'AGENTS.md']);
+  assert.equal(stale.code, 3); assert.match(stale.err, /out of date[\s\S]*codemap context --write AGENTS\.md/);
+  await run(['context', '--dir', dir, '--write', 'AGENTS.md']);
+  const refreshed = read(`${dir}/AGENTS.md`, 'utf8');
+  assert.ok(refreshed.includes('Keep tests fast.'), 'your notes stay');
+  assert.match(refreshed, /8 code files/, 'the block follows the code (the new file is counted)');
+  assert.equal((await run(['context', '--dir', dir, '--check', 'AGENTS.md'])).code, 0);
+  assert.equal((await run(['context', '--dir', dir, '--check', 'NOPE.md'])).code, 3, 'a file with no map in it counts as stale');
+});
+
+test('`codemap <link>`: a repository is downloaded safely and every command takes a link as --dir; unsafe links are refused (exit 1) before git is started; `cache` lists, removes and clears', async () => {
+  const { execFileSync: exec } = await import('node:child_process');
+  const { mkdirSync, rmSync: rm, symlinkSync, writeFileSync: write } = await import('node:fs');
+  const root = resolve('test/.tmp-cli/repo'), home = resolve('test/.tmp-cli/repo-home');
+  rm(root, { recursive: true, force: true }); rm(home, { recursive: true, force: true }); mkdirSync(`${root}/w/api`, { recursive: true });
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const git = (cwd: string, ...a: string[]) => exec('git', a, { cwd, env, encoding: 'utf8' });
+  write(`${root}/w/app.py`, 'from api.util import helper, ghost\n\ndef serve():\n    return helper()\n'); write(`${root}/w/api/util.py`, 'def helper():\n    return 1\n');
+  write(`${root}/w/.env`, 'SECRET=1\n'); symlinkSync('/etc/passwd', `${root}/w/leak.py`);
+  git(`${root}/w`, 'init', '-q', '-b', 'main'); git(`${root}/w`, 'add', '-A'); git(`${root}/w`, 'commit', '-q', '-m', 'x'); git(root, 'clone', '-q', '--bare', 'w', 'demo.git');
+  const link = `file://${root}/demo.git`;
+  const runEnv = (args: string[], local: boolean) => new Promise<{ code: number | null; out: string; err: string }>(ok => {
+    const p = spawn(process.execPath, [CLI, ...args], { env: { ...process.env, CODEMAP_HOME: home, CODEMAP_NO_OPEN: '1', ...(local ? { CODEMAP_ALLOW_LOCAL_REPOS: '1' } : {}) } });
+    let out = '', err = ''; p.stdout.on('data', d => (out += d)); p.stderr.on('data', d => (err += d)); p.on('close', code => ok({ code, out, err }));
+  });
+  const missing = await runEnv(['missing', '--dir', link], true);
+  assert.equal(missing.code, 3, missing.err);
+  assert.match(missing.out, /app\.py:1\s+imports ghost from api\.util/); assert.match(missing.err, /downloading with git \(nothing from it is run\)[\s\S]*Done: 2 code files[\s\S]*1 symlinks/);
+  const again = await runEnv(['dead', '--dir', link], true);
+  assert.match(again.err, /Using the copy fetched a moment ago/, 'a second command reuses the copy');
+  const listed = await runEnv(['cache', 'list'], true);
+  assert.match(listed.out, /Downloaded repositories[\s\S]*demo[\s\S]*MB/);
+  const key = /^\s+([0-9a-f]{20})\s/m.exec(listed.out)![1];
+  assert.equal((await runEnv(['cache', 'rm', '../../etc'], true)).code, 1, 'a key that is not ours is refused');
+  assert.equal((await runEnv(['cache', 'rm', key], true)).code, 0);
+  assert.match((await runEnv(['cache', 'list'], true)).out, /No downloaded repositories/);
+  // unsafe links never reach git (no local-files switch here)
+  for (const bad of ['ext::sh -c "touch /tmp/codemap-pwned"', 'file:///etc/passwd', 'http://github.com/o/r', 'git://github.com/o/r', link]) {
+    const r = await runEnv(['dead', '--dir', bad], false);
+    assert.equal(r.code, 1, bad); assert.match(r.err, /^error: /m); assert.equal(/downloading with git/.test(r.err), false, 'git was not started');
+  }
+  assert.match((await runEnv(['dead', '--dir', 'https://github.com/o/r/pull/9', '--ref', 'main'], false)).err, /already says which version/);
+  assert.equal((await runEnv(['dead', '--dir', 'https://github.com/o/r', '--ref', '-x'], false)).code, 1);
+  assert.equal((await runEnv(['dead', '--dir', 'https://github.com/o/r', '--max-size', 'abc'], false)).code, 1);
+});
+
+test('`codemap diff`: what a change did (text, --json, --markdown), --fail-on-broken exits 3 when the change broke something, and it explains itself when it cannot work', async () => {
+  const { execFileSync: exec } = await import('node:child_process');
+  const { mkdirSync, mkdtempSync, rmSync: rm, writeFileSync: write } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const d = resolve('test/.tmp-cli/diffrepo'), home = resolve('test/.tmp-cli/diff-home');
+  rm(d, { recursive: true, force: true }); rm(home, { recursive: true, force: true }); mkdirSync(d, { recursive: true });
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const git = (...a: string[]) => exec('git', a, { cwd: d, env, encoding: 'utf8' });
+  write(`${d}/main.py`, 'from util import helper, gone\n\n\ndef run():\n    helper()\n    gone()\n'); write(`${d}/util.py`, 'def helper():\n    return 1\n\n\ndef gone():\n    return 2\n');
+  git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-q', '-m', 'base');
+  write(`${d}/util.py`, 'def helper():\n    return 2\n\n\ndef added():\n    return 3\n');                          // helper edited, gone removed (main.py still imports it), added is new
+  const run2 = (args: string[], cwd = process.cwd()) => new Promise<{ code: number | null; out: string; err: string }>(ok => {
+    const p = spawn(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, CODEMAP_HOME: home, CODEMAP_NO_OPEN: '1' } });
+    let out = '', err = ''; p.stdout.on('data', c => (out += c)); p.stderr.on('data', c => (err += c)); p.on('close', code => ok({ code, out, err }));
+  });
+  const text = await run2(['diff', 'HEAD', '--dir', d]);
+  assert.equal(text.code, 0, text.err);
+  assert.match(text.out, /^Changes: HEAD → working tree\n1 file changed \(0 new, 0 removed, 1 edited\)[\s\S]*1 broken import or call introduced/);
+  assert.match(text.out, /\[!!!\] an import of a name that does not exist\s+main\.py:1/);
+  assert.match(text.out, /Functions and classes edited[\s\S]*helper\s+util\.py:1\s+used by 1/); assert.match(text.out, /Added \(1\):\n\s+added/); assert.match(text.out, /Removed \(1\):\n\s+gone/);
+  const json = JSON.parse((await run2(['diff', 'HEAD', '--json', '--dir', d])).out);
+  assert.equal(json.baseCommit.length, 40); assert.equal(json.broken.introduced.length, 1); assert.deepEqual(json.symbols.changed.map((s: { name: string }) => s.name), ['helper']);
+  const md = await run2(['diff', 'HEAD', '--markdown', '--dir', d]);
+  assert.match(md.out, /^## 🗺️ CodeMap: what this change did[\s\S]*\| Broken by this change \| 1 \|[\s\S]*<details open>/);
+  assert.equal((await run2(['diff', 'HEAD', '--fail-on-broken', '--dir', d])).code, 3, '--fail-on-broken: it broke something');
+  git('checkout', '-q', '--', 'util.py');
+  assert.equal((await run2(['diff', 'HEAD', '--fail-on-broken', '--dir', d])).code, 0, 'nothing changed, nothing broken');
+  assert.match((await run2(['diff', '--dir', d])).out, /No change to the structure of the code\./);
+  // it explains itself when it cannot work
+  const plain = mkdtempSync(join(tmpdir(), 'cm-plain-')); write(`${plain}/a.py`, 'x = 1\n');
+  try { const r = await run2(['diff', '--dir', plain]); assert.equal(r.code, 2); assert.match(r.err, /not inside a git repository/); } finally { rm(plain, { recursive: true, force: true }); }
+  const bad = await run2(['diff', 'no-such-branch', '--dir', d]); assert.equal(bad.code, 1); assert.match(bad.err, /does not know "no-such-branch"/);
+  assert.equal((await run2(['diff', 'a..b', '--dir', d])).code, 1, 'a range is not a revision here');
+  assert.match((await run2(['diff', '--dir', 'https://github.com/o/r'])).err, /local git repository/);
 });

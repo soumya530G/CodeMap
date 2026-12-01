@@ -11,9 +11,9 @@ const Chip = ({ on, label, onClick, color }: { on: boolean; label: string; onCli
 
 /** Back to defaults for everything in THIS tab's panel (every checkbox and chip); other tabs' filters are kept. */
 const TAB_FIELDS: Record<Tab, (keyof Filters)[]> = {
-  tree: ['hideLangs', 'treeText'],
-  relations: ['showInside', 'showStd', 'showUsedBy', 'showSource', 'showDebug', 'showLines', 'groupByFile', 'showExternal', 'showSamePkg'],
-  api: ['hideMethods', 'showUnmatched', 'showExternalApi', 'apiText'],
+  tree: ['hideLangs', 'treeText', 'showTests'],
+  relations: ['showInside', 'showStd', 'showUsedBy', 'showSource', 'showDebug', 'showLines', 'groupByFile', 'showExternal', 'showSamePkg', 'showTests'],
+  api: ['hideMethods', 'showUnmatched', 'showExternalApi', 'apiText', 'showTests'],
 };
 function resetTab(f: Filters, tab: Tab): Filters {
   const reset = Object.fromEntries(TAB_FIELDS[tab].map(k => [k, DEFAULT_FILTERS[k]]));
@@ -34,7 +34,7 @@ export function FilterPanel({ tab, idx, set, density, setDensity }: { tab: Tab; 
 
   return (
     <div className="filters">
-      <button className={n ? 'on' : ''} onClick={() => setOpen(o => !o)}>⚙ Filters{n ? ` (${n})` : ''}</button>
+      <button className={n ? 'on' : ''} title="Add filters" onClick={() => setOpen(o => !o)}>⚙ Filters{n ? ` (${n})` : ''}</button>
       {open && (
         <div className="panel" onMouseLeave={() => setOpen(false)}>
           {tab === 'tree' && <>
@@ -73,6 +73,8 @@ export function FilterPanel({ tab, idx, set, density, setDensity }: { tab: Tab; 
             <h4>Path contains</h4>
             <input value={f.apiText} placeholder="e.g. /api/users" onChange={e => set({ ...f, apiText: e.target.value })} />
           </>}
+          <h4>Test files</h4>
+          <label className="opt"><input type="checkbox" checked={f.showTests} onChange={() => set({ ...f, showTests: !f.showTests })} /> Test files <small>(hidden by default)</small></label>
           <h4>Text size</h4>
           <div className="chips">
             <Chip on={density === 'cozy'} label="Cozy: bigger" onClick={() => setDensity('cozy')} />

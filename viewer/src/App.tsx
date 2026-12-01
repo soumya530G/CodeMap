@@ -1,9 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { index, setColorMode, type ColorMode, type Graph } from './data';
+import { index, isTestFile, setColorMode, withoutTests, type ColorMode, type Graph } from './data';
 import { TreeView, type Reveal } from './TreeView';
 import { RelationsView, type CanvasSnap, type Focus, type TypedAsk } from './RelationsView';
-import type { AskOption, ImpactAsk } from './ask';
+import { parseTraceAsk, type AskOption, type ImpactAsk } from './ask';
 import { ApiView } from './ApiView';
+import { AiPanel } from './AiPanel';
+import { RepoDialog } from './RepoDialog';
+import aiImg from './icons-img/ai.png';
+import diffImg from './icons-img/diff.png';
+import gitImg from './icons-img/git.png';
+import { Bottle } from './Bottle';
+import { ChangesPanel } from './ChangesPanel';
+import { ChangesContext, NO_CHANGES, marksOf, type ChangesState } from './changes';
 import { SearchBox } from './SearchBox';
 import { FilterPanel } from './FilterPanel';
 import { StartPanel } from './StartPanel';
@@ -12,8 +20,9 @@ import { buildProgress, exploredCount, newlyCompleted } from './progress';
 import { summarize } from './overview';
 import { ColorModeContext } from './colormode';
 import { BackIcon, SyncIcon } from './icons';
-import { getGlobal, getProject, initState, setGlobal, setProject } from './state';
+import { getGlobal, getProject, initState, setGlobal, setProject, type SavedCanvas } from './state';
 import { FiltersContext, loadFilters, saveFilters, type Filters } from './filters';
+import { isTestPath } from '../../src/shared/query.js';
 import type { Hit } from './search';
 import { toPng } from 'html-to-image';
 
@@ -42,10 +51,14 @@ function AppInner() {
   // Back button (and Alt+←) do the same thing as the ← in the top bar.
   const nav = useRef({ views: new Map<number, View>(), pos: 0 });
   const [canBack, setCanBack] = useState(false);
-  const canvasStore = useRef(new Map<number, CanvasSnap>());     // Relations canvases kept while you look at another tab
+  const canvasStore = useRef(new Map<number, CanvasSnap>());
+  const [restore, setRestore] = useState<{ nonce: number; data: SavedCanvas }>();   // the canvas kept on disk, brought back after a reload     // Relations canvases kept while you look at another tab
   const lastFocus = useRef<Focus | undefined>(focus);              // the file whose canvas you last had open on Relations
   const apply = (v: View) => { if (v.tab === 'relations' && v.focus) lastFocus.current = v.focus; setTab(v.tab); setFocus(v.focus); setReveal(v.reveal); setApiHl(v.apiHl); };
+  const keepPanels = useRef(false);                                   // set by the Diff panel's own rows, so that opening a file from the panel does not close the panel
   const go = (next: Partial<View>) => {
+    if (!keepPanels.current) { setAiOpen(false); setChangesOpen(false); setRepoOpen(undefined); }   // going somewhere else (a file, a folder, another tab) closes AI / Diff / Git, which would otherwise sit on top
+    keepPanels.current = false;
     // the Relations tab always means "the canvas you last had", even when the step we are on (say the Tree) was reached before you opened it
     const fill: Partial<View> = next.tab === 'relations' && !('focus' in next) ? { ...next, focus: lastFocus.current ?? focus } : next;
     const cur: View = { tab, focus, reveal, apiHl }, v: View = { ...cur, ...fill };
@@ -113,14 +126,20 @@ function AppInner() {
 
   useEffect(() => {
     if (!graph || startOpen !== undefined) return;
-    let dismissed = false;
-    dismissed = getProject('startDismissed') === true;
-    setStartOpen(!deepLinked && !dismissed);
+    setStartOpen(!deepLinked);                                           // the Welcome box comes with every load (closing it only lasts until the next reload)
   }, [graph]); // eslint-disable-line react-hooks/exhaustive-deps
+  const viewIdx = useMemo(() => (idx && !filters.showTests ? withoutTests(idx) : idx), [idx, filters.showTests]);          // what Relations and the API map show: no test files unless asked
   const overview = useMemo(() => (idx ? summarize(idx) : undefined), [idx]);
   const progress = useMemo(() => (idx ? buildProgress(idx) : undefined), [idx]);
   const readList = (key: 'explored' | 'celebrated') => new Set<string>(getProject(key) ?? []);
   const writeList = (key: 'explored' | 'celebrated', s: Set<string>) => setProject({ [key]: [...s] });
+  useEffect(() => {                                    // a reload brings back the canvas you left (unless the link names a file)
+    if (!graph || !idx || initialFile) return;
+    const sc = getProject('canvas');
+    if (!sc || !idx.byId.has(sc.focus.id)) return;
+    const f = { id: sc.focus.id, sym: sc.focus.sym, nonce: Date.now() };
+    setRestore({ nonce: f.nonce, data: sc }); lastFocus.current = f; setFocus(f);
+  }, [graph?.root]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {                                    // load what you'd explored before, once the project is known
     if (!graph) return;
     setExplored(readList('explored')); celebrated.current = readList('celebrated');
@@ -148,12 +167,39 @@ function AppInner() {
     writeList('explored', empty); writeList('celebrated', empty);
   };
   const doneCount = progress ? exploredCount(progress, explored) : 0;
-  const closeStart = () => { setStartOpen(false); setProject({ startDismissed: true }); };
+  const closeStart = () => setStartOpen(false);
   const showStart = () => { go({ tab: 'tree' }); setStartOpen(true); };
 
-  const openFile = (id: string, sym?: string) => go({ focus: { id, sym, nonce: Date.now() }, tab: 'relations' });
+  const openFile = (id: string, sym?: string) => {
+    if (!filters.showTests && isTestFile(idx?.byId.get(id)?.path)) setFilters({ ...filters, showTests: true });          // you asked for a test file: it has to be visible
+    go({ focus: { id, sym, nonce: Date.now() }, tab: 'relations' });
+  };
   const openFolder = (id: string) => go({ focus: { id, nonce: Date.now() }, tab: 'relations' });     // a folder: all its files as small boxes in Relations
 
+  const [changesOpen, setChangesOpen] = useState(false);                       // the 🔀 Changes panel
+  const [changes, setChanges] = useState<ChangesState>({ status: 'idle' });
+  const [changesBase, setChangesBase] = useState('');
+  const [overlay, setOverlay] = useState(true);                                    // colour the Tree and the boxes
+  const loadChanges = useCallback((base: string, refresh = false) => {
+    setChanges({ status: 'loading' });
+    fetch(`/changes?${base ? `base=${encodeURIComponent(base)}&` : ''}${refresh ? 'refresh=1' : ''}`)
+      .then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) setChanges({ status: 'error', message: j.error ?? (r.status === 404 ? 'This CodeMap server is older than the page. Stop it (Ctrl+C) and run codemap again.' : `Something went wrong (HTTP ${r.status}).`), notRepo: !!j.notRepo }); else setChanges({ status: 'ready', meta: j.meta, result: j.result }); })
+      .catch(e => setChanges({ status: 'error', message: String(e.message ?? e) }));
+  }, []);
+  const changeMarks = useMemo(() => (changes.status === 'ready' ? marksOf(changes.result, overlay) : NO_CHANGES), [changes, overlay]);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [repoOpen, setRepoOpen] = useState<{ url?: string } | undefined>();        // the 📂 Open dialog (optionally already holding a link)
+  /** AI, Diff and Git share one spot: opening one closes the others (and the Welcome box), so they never stack. */
+  const showPanel = (which: 'ai' | 'diff' | 'git' | null, url?: string) => {
+    setAiOpen(which === 'ai'); setChangesOpen(which === 'diff'); setRepoOpen(which === 'git' ? { url } : undefined);
+    if (which) setStartOpen(false);
+    if (which === 'diff' && changes.status === 'idle') loadChanges(changesBase);
+  };
+  const [repo, setRepo] = useState<{ name: string; display: string; ref?: string; subdir?: string; commit: string; fetchedAt: string; pr?: { kind: string; number: number; baseBranch: string } } | null>(null);   // set when this project is a downloaded repository
+  useEffect(() => { fetch('/repo').then(r => r.json()).then(j => setRepo(j.repo ?? null)).catch(() => {}); }, []);                      // the "For AI" panel
+  // a pull / merge request viewer opens on what that request changes
+  const prShown = useRef(false);
+  useEffect(() => { if (repo?.pr && idx && !prShown.current) { prShown.current = true; showPanel('diff'); } }, [repo, idx]);   // eslint-disable-line react-hooks/exhaustive-deps
   const [typed, setTyped] = useState<TypedAsk>();
   /** A typed question ("blast X", "path A B", "dead") was chosen in the search box. */
   const onAsk = (o: AskOption) => {
@@ -164,10 +210,13 @@ function AppInner() {
       else { setFilters({ ...filters, hideMethods: [], showUnmatched: true, showExternalApi: true, apiText: '' }); go({ apiHl: { id: o.open.id, nonce: Date.now() }, tab: 'api' }); }
       return;
     }
+    if (o.ai) { showPanel('ai'); return; }
+    if (o.repo) { showPanel('git', o.repo); return; }
     if (o.ask) askImpact(o.ask);
   };
   /** Show an Impact page (what breaks / path) on the Relations tab, on the current canvas (or one for the thing's own file). */
   const askImpact = (ask: ImpactAsk) => {
+    if (ask.kind === 'trace' && !ask.frames.length) { setTyped({ nonce: Date.now(), ask }); go({ tab: 'relations' }); return; }   // the `error` command: just open the (empty) Error page
     const last = ask.kind === 'trace' ? ask.frames[ask.frames.length - 1] : undefined;
     const id = ask.kind === 'blast' ? ask.target : ask.kind === 'path' ? ask.from : last ? (last.symbolId ?? last.fileId) : '', n = idx!.byId.get(id);
     const fileId = id.startsWith('file:') ? id : n?.path ? `file:${n.path}` : lastFocus.current?.id;
@@ -177,26 +226,53 @@ function AppInner() {
     go({ focus: target, tab: 'relations' });
   };
 
+  // `codemap run -- <command>` / `codemap watch <log>` put error traces in an inbox; when a NEW one arrives the Error page opens by itself
+  const caughtSeq = useRef<number | undefined>(undefined);
+  const onCaught = useRef<(e: { source: string; text: string }) => void>(() => {});
+  onCaught.current = e => {
+    if (!idx) return;
+    const r = parseTraceAsk(idx, e.text), ask = r?.options[0]?.ask;
+    askImpact(ask ?? { kind: 'trace', frames: [], skipped: 0, text: e.text });
+    setToast({ id: Date.now(), text: ask ? `🚨 Caught an error from ${e.source}: here is where it went wrong` : `🚨 Caught an error from ${e.source}, but none of its steps are in this project` });
+  };
+  useEffect(() => {
+    if (!idx) return;
+    let stop = false;
+    const poll = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const j = await (await fetch('/errors')).json();
+        if (stop || typeof j.seq !== 'number') return;
+        if (caughtSeq.current === undefined) { caughtSeq.current = j.seq; return; }          // whatever was there before the page opened is not news
+        if (j.seq > caughtSeq.current) { caughtSeq.current = j.seq; onCaught.current({ source: String(j.source ?? 'your program'), text: String(j.text ?? '') }); }
+      } catch { /* the server is busy or gone: try again next time */ }
+    };
+    void poll(); const timer = setInterval(poll, 2000);
+    return () => { stop = true; clearInterval(timer); };
+  }, [!!idx]);                                                                                // eslint-disable-line react-hooks/exhaustive-deps
+
   const onPick = (h: Hit) => {
     const n = idx!.byId.get(h.id)!;
     if (h.kind === 'file') openFile(h.id);
     else if (h.kind === 'symbol') openFile(`file:${n.path}`, n.name);
-    else if (h.kind === 'dir') { setFilters({ ...filters, hideLangs: [], treeText: '' }); go({ reveal: { id: h.id, nonce: Date.now() }, tab: 'tree' }); }
+    else if (h.kind === 'dir') { setFilters({ ...filters, hideLangs: [], treeText: '', showTests: filters.showTests || isTestPath(`${n.path ?? ''}/x`) }); go({ reveal: { id: h.id, nonce: Date.now() }, tab: 'tree' }); }
     else { setFilters({ ...filters, hideMethods: [], showUnmatched: true, showExternalApi: true, apiText: '' }); go({ apiHl: { id: h.id, nonce: Date.now() }, tab: 'api' }); }
   };
 
   return (
     <ColorModeContext.Provider value={colorMode}>
     <FiltersContext.Provider value={filters}>
+    <ChangesContext.Provider value={changeMarks}>
       <div className="app">
         <header>
           <h1><span className="logo">🐮</span> CodeMap</h1>
-          {idx && <SearchBox idx={idx} onPick={onPick} onAsk={onAsk} />}
+          {idx && <SearchBox idx={idx} onPick={onPick} onAsk={onAsk} onFolder={openFolder} />}
           {progress && progress.total > 0 && (
-            <div className="prog" title={`You've opened ${doneCount} out of ${progress.total} files`}>
-              <span className="pname">{graph?.root}</span>
+            <div className="prog" title={repo ? `${repo.display}${repo.ref ? ` @ ${repo.ref}` : ''}${repo.subdir ? ` / ${repo.subdir}` : ''}\ncommit ${repo.commit.slice(0, 8)}, fetched ${new Date(repo.fetchedAt).toLocaleString()}\nA downloaded copy: Sync fetches the latest.\nYou've opened ${doneCount} out of ${progress.total} files` : `You've opened ${doneCount} out of ${progress.total} files`}>
+              <span className="pname">{repo ? `🌐 ${repo.display}` : graph?.root}</span>
               <span className="bar"><i style={{ width: `${(100 * doneCount) / progress.total}%` }} /></span>
               <span className="num">{doneCount} / {progress.total}</span>
+              <Bottle done={doneCount} total={progress.total} />
             </div>
           )}
           <nav>
@@ -208,7 +284,7 @@ function AppInner() {
             {idx && <FilterPanel tab={tab} idx={idx} set={setFilters} density={density} setDensity={setDensity} />}
             <button className="colour-btn" data-mode={colorMode} aria-label="Colours"
               onClick={() => { const m = colorMode === 'type' ? 'file' : 'type'; setGlobal({ colorMode: m }); setMode(m); }}
-              title={`Colours: ${colorMode === 'type' ? 'one colour for each kind of file (Python, Go, ...)' : 'a different colour for every file'}.\nClick for ${colorMode === 'type' ? 'a different colour for every file' : 'one colour for each kind of file'}.`}>🎨</button>
+              title="Change color">🎨</button>
             <button onClick={exportPng} disabled={busy || !idx} title="Capture">{busy ? '…' : '📷'}</button>
             <button className="sync-btn" onClick={() => load(true)} aria-label="Sync latest code" title="Sync latest code"><SyncIcon /></button>
           </nav>
@@ -219,14 +295,26 @@ function AppInner() {
           {idx && tab === 'tree' && <TreeView idx={idx} onOpenFile={id => openFile(id)} onOpenFolder={openFolder} reveal={reveal} explored={explored} progress={progress} />}
           {idx && overview && tab === 'tree' && startOpen && (
             <StartPanel o={overview} onClose={closeStart} explored={doneCount} total={progress?.total ?? 0} onReset={resetProgress}
-              onOpenFile={id => { closeStart(); openFile(id); }} onApi={() => { closeStart(); go({ tab: 'api' }); }} />
+              onOpenFile={id => { closeStart(); openFile(id); }} onApi={() => { closeStart(); go({ tab: 'api' }); }}
+              onCommand={word => { closeStart(); setTimeout(() => window.dispatchEvent(new CustomEvent('codemap:search', { detail: word })), 50); }}
+              onAi={() => showPanel('ai')} onOpenRepo={() => showPanel('git')} onDiff={() => showPanel('diff')} />
           )}
-          {idx && tab === 'api' && <ApiView idx={idx} onOpenFile={id => openFile(id)} highlight={apiHl} onBlast={id => askImpact({ kind: 'blast', target: id })} onPath={(from, to) => askImpact({ kind: 'path', from, to })} />}
+          {idx && changesOpen && <ChangesPanel pr={repo?.pr ? `${repo.pr.kind === 'pull' ? 'PR #' : 'MR !'}${repo.pr.number}` : undefined} state={changes} base={changesBase} setBase={b => { setChangesBase(b); loadChanges(b); }} overlay={overlay} setOverlay={setOverlay} reload={() => loadChanges(changesBase, true)}
+            onClose={() => setChangesOpen(false)} onOpenFile={(id, sym) => { keepPanels.current = true; openFile(id, sym); }} onBlast={id => { keepPanels.current = true; askImpact({ kind: 'blast', target: id }); }} />}
+          {idx && aiOpen && <AiPanel onClose={() => setAiOpen(false)} />}
+          {repoOpen && <RepoDialog key={repoOpen.url ?? 'blank'} initialUrl={repoOpen.url} onClose={() => setRepoOpen(undefined)} />}
+          {idx && tab === 'api' && <ApiView idx={viewIdx!} onOpenFile={id => openFile(id)} highlight={apiHl} onBlast={id => askImpact({ kind: 'blast', target: id })} onPath={(from, to) => askImpact({ kind: 'path', from, to })} />}
           {idx && tab !== 'relations' && canBack && <button className="tool back floating-back" onClick={() => history.back()} aria-label="Back" title="Back to where you were (Alt+←)"><BackIcon /></button>}
-          {idx && tab === 'relations' && <RelationsView idx={idx} focus={focus} onStart={showStart} onExplore={markExplored} store={canvasStore} typed={typed} onTyped={() => setTyped(undefined)} onBack={() => history.back()} onTree={() => go({ tab: 'tree' })} canBack={canBack} />}
+          {idx && tab === 'relations' && <RelationsView idx={viewIdx!} focus={focus} onStart={showStart} onExplore={markExplored} store={canvasStore} restore={restore} onPersist={c => setProject({ canvas: c })} typed={typed} onTyped={() => setTyped(undefined)} onBack={() => history.back()} onTree={() => go({ tab: 'tree' })} canBack={canBack} />}
+          <div className="dock">
+            {idx && <button className={`tab-ai ${aiOpen ? 'on' : ''}`} onClick={() => showPanel(aiOpen ? null : 'ai')} title="Plug in AI" aria-label="AI"><img src={aiImg} alt="" /></button>}
+            {idx && <button className={`tab-changes ${changesOpen ? 'on' : ''}`} onClick={() => showPanel(changesOpen ? null : 'diff')} title="Compare changes" aria-label="Diff"><img src={diffImg} alt="" /></button>}
+            <button className={`tab-open ${repoOpen ? 'on' : ''}`} onClick={() => showPanel(repoOpen ? null : 'git')} title="Link a repo" aria-label="Git"><img src={gitImg} alt="" /></button>
+          </div>
         </main>
         {toast && <Toast msg={toast} onDone={() => setToast(undefined)} />}
       </div>
+    </ChangesContext.Provider>
     </FiltersContext.Provider>
     </ColorModeContext.Provider>
   );

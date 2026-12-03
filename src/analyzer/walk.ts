@@ -15,9 +15,13 @@ const EXT_LANG: Record<string, Lang> = {
   '.html': 'html', '.htm': 'html', '.css': 'css',
 };
 
+const langMemo = new Map<string, Lang | undefined>();                     // asked millions of times for the same few thousand paths
 export function langOf(path: string): Lang | undefined {
-  if (path.endsWith('.d.ts')) return undefined;
-  return EXT_LANG[extname(path).toLowerCase()];
+  if (langMemo.has(path)) return langMemo.get(path);
+  const l = path.endsWith('.d.ts') ? undefined : EXT_LANG[extname(path).toLowerCase()];
+  if (langMemo.size > 200_000) langMemo.clear();
+  langMemo.set(path, l);
+  return l;
 }
 
 export interface WalkOptions {

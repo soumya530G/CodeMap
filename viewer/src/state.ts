@@ -6,7 +6,7 @@
 export interface GlobalPrefs { colorMode?: 'type' | 'file'; density?: 'cozy' | 'compact'; bar?: boolean }
 import type { SavedCanvas } from '../../src/shared/canvas.js';
 export type { SavedCanvas };
-export interface ProjectState { filters?: Record<string, unknown>; explored?: string[]; celebrated?: string[]; startDismissed?: boolean; canvas?: SavedCanvas | null }
+export interface ProjectState { filters?: Record<string, unknown>; explored?: string[]; celebrated?: string[]; startDismissed?: boolean; treePins?: string[]; canvas?: SavedCanvas | null }
 interface Bundle { global: GlobalPrefs; project: ProjectState }
 
 let cache: Bundle = { global: {}, project: {} };

@@ -2,7 +2,7 @@ import { sanitizeCanvas, type SavedCanvas } from './shared/canvas.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 /**
  * Saved UI state (what you have explored, filters, colour mode...). It lives in the user's config folder, never inside a project:
@@ -24,10 +24,11 @@ export interface ProjectState {
   celebrated?: string[];
   canvas?: SavedCanvas | null;          // the Relations canvas, kept across a reload (null: cleared)
   startDismissed?: boolean;
+  treePins?: string[];                  // folders pinned in the Tree (shown as their own roots)
 }
-export interface SavedState { global: GlobalPrefs; project: ProjectState; meta: { root: string } }
+export interface SavedState { global: GlobalPrefs; project: ProjectState; meta: { root: string; id: string } }
 
-const FILTER_BOOLS = ['showStd', 'showExternal', 'showSamePkg', 'showInside', 'showUsedBy', 'showSource', 'showDebug', 'showLines', 'groupByFile', 'showUnmatched', 'showExternalApi'];
+const FILTER_BOOLS = ['showStd', 'showExternal', 'showSamePkg', 'showInside', 'showUsedBy', 'showSource', 'showDebug', 'showLines', 'groupByFile', 'showUnmatched', 'showExternalApi', 'showTests'];
 const FILTER_STRINGS = ['treeText', 'apiText'];
 const FILTER_LISTS = ['hideLangs', 'hideMethods'];
 const MAX_LIST = 50_000, MAX_STR = 1000;
@@ -51,6 +52,7 @@ export function sanitize(body: unknown): { global: GlobalPrefs; project: Project
   if ('explored' in p) { const l = strList(p.explored); if (!l) return 'explored must be a list of strings'; project.explored = l; }
   if ('celebrated' in p) { const l = strList(p.celebrated, 5000); if (!l) return 'celebrated must be a list of strings'; project.celebrated = l; }
   if ('canvas' in p) { if (p.canvas === null) project.canvas = null; else { const c = sanitizeCanvas(p.canvas); if (typeof c === 'string') return c; project.canvas = c; } }
+  if ('treePins' in p) { const l = strList(p.treePins, 8); if (!l) return 'treePins must be a short list of strings'; project.treePins = l; }
   if ('startDismissed' in p) { if (typeof p.startDismissed !== 'boolean') return 'startDismissed must be true or false'; project.startDismissed = p.startDismissed; }
   if ('filters' in p) {
     const f = p.filters;
@@ -82,10 +84,13 @@ function writeJson(file: string, data: unknown) {
   renameSync(tmp, file);
 }
 
+/** A short stable tag for a project's full path: lets a second CodeMap tell whether a running one serves the same folder, without telling a web page the path. */
+export const projectId = (projectDir: string): string => createHash('sha1').update(resolve(projectDir)).digest('hex').slice(0, 16);
+
 export function readState(projectDir: string): SavedState {
   const g = readJson(settingsFile())?.global ?? {};
   const p = readJson(projectFile(projectDir))?.project ?? {};
-  return { global: g, project: p, meta: { root: basename(projectDir) } };
+  return { global: g, project: p, meta: { root: basename(projectDir), id: projectId(projectDir) } };
 }
 
 /** Merge a (sanitized) patch into what is saved. Lists replace, objects merge by key. */

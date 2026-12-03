@@ -101,6 +101,37 @@ function PathPicker({ idx, onPick, onCancel }: { idx: Index; onPick: (id: string
 
 export function CodeDrawer({ idx, info, onClose, onBlast, onPath }: { idx: Index; info: CodeInfo; onClose: () => void; onBlast?: (id: string) => void; onPath?: (from: string, to: string) => void }) {
   const [picking, setPicking] = useState(false);
+  // the panel's width: drag its left edge, or ⤢ for a wide one (remembered in this browser; double-click the edge to put it back)
+  const MIN_W = 360, MAX_FRAC = 0.8;
+  /** The width that shows the longest line without scrolling sideways (never more than 80% of the window). */
+  const fit = () => {
+    const a = aside.current, cap = Math.round(window.innerWidth * MAX_FRAC);
+    if (!a) return cap;
+    const chrome = a.offsetWidth - Math.min(...[...a.querySelectorAll<HTMLElement>('.code')].map(c => c.clientWidth), a.offsetWidth);     // what is not code: padding, the scrollbar
+    const need = Math.max(0, ...[...a.querySelectorAll<HTMLElement>('.code')].map(c => c.scrollWidth)) + chrome + 12;
+    return need > a.offsetWidth + 4 ? Math.min(need, cap) : cap;                                                                       // everything already fits: just give it more room
+  };
+  const [w, setW] = useState<number | undefined>(() => { try { const v = Number(localStorage.getItem('codemap.drawerW')); return v >= MIN_W ? v : undefined; } catch { return undefined; } });
+  const aside = useRef<HTMLElement>(null);
+  const setWidth = (v: number | undefined) => {
+    const next = v === undefined ? undefined : Math.round(Math.min(Math.max(v, MIN_W), window.innerWidth * 0.85));
+    setW(next);
+    try { next === undefined ? localStorage.removeItem('codemap.drawerW') : localStorage.setItem('codemap.drawerW', String(next)); } catch { /* not remembered */ }
+  };
+  useEffect(() => {
+    const root = document.documentElement.style;
+    if (w) root.setProperty('--drawer-w', `${Math.min(w, window.innerWidth * 0.85)}px`); else root.removeProperty('--drawer-w');
+    return () => { root.removeProperty('--drawer-w'); };
+  }, [w]);
+  const grip = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const x0 = e.clientX, w0 = aside.current?.offsetWidth ?? 560, el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const move = (m: PointerEvent) => setWidth(w0 + (x0 - m.clientX));
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); };
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  };
+  const isWide = !!w;
   const subject = info.symbolId ?? info.fileId;                              // what the two questions are about
   const file = idx.byId.get(info.fileId)!;
   const sym = info.symbolId ? idx.byId.get(info.symbolId) : undefined;
@@ -133,9 +164,13 @@ export function CodeDrawer({ idx, info, onClose, onBlast, onPath }: { idx: Index
   const openInEditor = def.data ? `vscode://file/${def.data.abs}:${start}` : undefined;
 
   return (
-    <aside className="drawer" aria-label="Code">
+    <aside className="drawer" aria-label="Code" ref={aside}>
+      <div className="drawer-grip" role="separator" aria-orientation="vertical" aria-label="Drag to resize the code panel" title="Drag to resize · double-click to reset" tabIndex={0}
+        onPointerDown={grip} onDoubleClick={() => setWidth(undefined)}
+        onKeyDown={e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); setWidth((aside.current?.offsetWidth ?? 560) + (e.key === 'ArrowLeft' ? 40 : -40)); } }} />
       <header>
         <div className="dt"><span className="dot" style={{ background: colorOf(file) }} /><b>{title}</b>{pkg ? <span className="kind">package</span> : sym?.symKind && <span className="kind">{sym.symKind}</span>}</div>
+        <button className="drawer-wide" onClick={() => setWidth(isWide ? undefined : fit())} title={isWide ? 'Back to the usual width' : 'Fit the width to the code'} aria-label={isWide ? 'Narrow the code panel' : 'Fit the code panel to the code'}>{isWide ? '⤡' : '⤢'}</button>
         <button className="start-x" onClick={onClose} title="Close (Esc)">✕</button>
         <div className="dw" title={file.path}>{where}</div>
       </header>

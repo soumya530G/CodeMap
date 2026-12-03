@@ -297,6 +297,84 @@ test('Dragging a box toward the edge never scrolls the canvas away by itself', {
   assert.equal(await b.eval(`document.querySelectorAll('.react-flow__node').length`), 3, 'all boxes still there');
 });
 
+const treeNames = () => b.eval<string[]>(`[...document.querySelectorAll('.tnode text.dirname, .tnode text.fname')].map(t => t.textContent.replace(/ \\(\\d+\\)$/, ''))`);
+const pinFolder = (name: string) => b.eval<boolean>(`(() => { const g = [...document.querySelectorAll('.tnode')].find(n => (n.querySelector('text.dirname')?.textContent ?? '').replace(/ \\(\\d+\\)$/, '') === ${JSON.stringify(name)}); const p = g && g.querySelector('.tpin'); if (!p) return false; p.dispatchEvent(new MouseEvent('click', { bubbles: true })); return true; })()`);
+const chips = () => b.eval<string[]>(`[...document.querySelectorAll('.tb-chip.on .tb-name')].map(x => x.textContent)`);
+
+test('Pinned folders: the Tree shows only them, side by side; Back, All and the Level buttons work', { skip }, async () => {
+  await fresh(`${ov}/?tab=tree`, `document.querySelector('.tnode')`);
+  assert.equal(await b.eval(`document.querySelector('.tb-chip') === null && document.querySelector('[aria-label="Back"]') === null`), true, 'nothing pinned: no chips, no Back');
+  assert.ok((await treeNames()).includes('svc'), 'the whole project to begin with');
+  assert.equal(await pinFolder('js'), true);
+  await b.waitFor(`!document.querySelector('.tnode text.dirname')?.textContent.startsWith('svc')`);
+  let names = await treeNames();
+  assert.ok(names.includes('js') && names.includes('app.js'), 'the pinned folder and its files: ' + names);
+  assert.ok(!names.includes('svc') && !names.includes('docs'), 'nothing else: ' + names);
+  assert.deepEqual(await chips(), ['js']);
+  // ＋ : the whole project shows so a second folder can be pinned; Done goes back to the pinned view
+  await b.click('[aria-label="Add a folder"]');
+  await b.waitFor(`[...document.querySelectorAll('.tnode text.dirname')].some(t => t.textContent.startsWith('svc'))`);
+  assert.equal(await pinFolder('svc'), true);
+  await b.waitFor(`document.querySelectorAll('.tb-chip.on').length === 2`);
+  await b.click('.tb-btn', 'Done');
+  await b.waitFor(`![...document.querySelectorAll('.tnode text.dirname')].some(t => t.textContent.startsWith('docs'))`);
+  names = await treeNames();
+  assert.ok(names.includes('js') && names.includes('svc') && names.includes('main.py') && !names.includes('docs'), 'both pinned folders side by side: ' + names);
+  assert.deepEqual(await chips(), ['js', 'svc']);
+  // Back undoes the last pin change, the chip's ✕ unpins, All shows everything again
+  await b.click('[aria-label="Back"]');
+  await b.waitFor(`document.querySelectorAll('.tb-chip.on').length === 1`);
+  await b.click('[aria-label="Unpin"]');
+  await b.waitFor(`document.querySelector('.tb-chip.on') === null`);
+  assert.ok((await treeNames()).includes('docs'), 'unpinning the last folder shows the whole project');
+  // Level buttons: 1 = just the top folders, All = everything
+  await b.click('.tb-levels .tb-btn', '1');
+  await b.waitFor(`![...document.querySelectorAll('.tnode text.fname')].some(t => t.textContent === 'app.js')`);
+  await b.click('.tb-levels .tb-btn', 'All');
+  await b.waitFor(`[...document.querySelectorAll('.tnode text.fname')].some(t => t.textContent === 'main.go')`);
+});
+
+test('The Tree toolbar never sits on top of the Back arrow', { skip }, async () => {
+  await fresh(`${ov}/?file=file:js/app.js`, `document.querySelector('.card')`);
+  await b.eval(`document.querySelector('nav button[aria-label="Tree"]').click()`);
+  await b.waitFor(`document.querySelector('.tnode') && document.querySelector('.floating-back')`);
+  assert.equal(await pinFolder('js'), true);
+  await b.waitFor(`document.querySelector('.tb-chip.on')`);
+  const clash = await b.eval<boolean>(`(() => { const a = document.querySelector('.floating-back').getBoundingClientRect(); return [...document.querySelectorAll('.tbar button, .tbar .tb-chip, .tbar .tb-lab')].some(e => { const r = e.getBoundingClientRect(); return r.left < a.right && r.right > a.left && r.top < a.bottom && r.bottom > a.top; }); })()`);
+  assert.equal(clash, false, 'Back arrow and toolbar do not overlap');
+});
+
+test('Pinned folders are remembered after a reload, and Back from a pinned folder returns to the whole project', { skip }, async () => {
+  await fresh(`${ov}/?tab=tree`, `document.querySelector('.tnode')`);
+  assert.equal(await pinFolder('svc'), true);
+  await b.waitFor(`document.querySelector('.tb-chip.on')`);
+  await b.eval(`new Promise(r => setTimeout(r, 700))`);                                  // (the page saves a moment after a change)
+  await b.send('Page.reload', {});
+  await b.waitFor(`document.querySelector('.tnode')`);
+  assert.deepEqual(await chips(), ['svc'], 'still pinned');
+  await b.click('[aria-label="Back"]');
+  await b.waitFor(`document.querySelector('.tb-chip.on') === null`);
+  assert.ok((await treeNames()).includes('docs'));
+});
+
+test('A big project (hundreds of files) starts with only its top folders showing; a broad search stays calm', { skip }, async () => {
+  const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
+  const big = mkdtempSync(`${tmpdir()}/cm-big-`);
+  for (let d = 0; d < 130; d++) { mkdirSync(`${big}/d${String(d).padStart(3, '0')}`); for (let k = 0; k < 4; k++) writeFileSync(`${big}/d${String(d).padStart(3, '0')}/f${k}.py`, `x${k} = ${k}\n`); }
+  const { server, port } = await serve(big, 0, {}, true);
+  servers.push(server);
+  try {
+    await fresh(`http://127.0.0.1:${port}/?tab=tree`, `document.querySelector('.tnode')`);
+    assert.equal(await b.eval(`document.querySelectorAll('.tnode text.fname').length`), 0, 'no files drawn to begin with');
+    assert.ok((await treeNames()).length >= 131, 'but all the top folders are there');
+    await b.click('.filters > button');
+    await b.type('.filters .panel input', '.py');
+    await b.waitFor(`document.querySelector('.tree .count')`);
+    assert.match(await b.eval<string>(`document.querySelector('.tree .count').textContent`), /first 120 folders opened/);
+    assert.ok(await b.eval<number>(`document.querySelectorAll('.tnode').length`) < 700, 'not every folder opens at once');
+  } finally { rmSync(big, { recursive: true, force: true }); }
+});
+
 test('Test files are hidden in the Tree until Test files is ticked in Filters', { skip }, async () => {
   await fresh(`${gopkg}/`, `document.querySelector('.tnode')`);
   const has = (name: string) => b.eval<boolean>(`[...document.querySelectorAll('.tnode')].some(n => n.textContent.includes('${name}'))`);
@@ -435,6 +513,30 @@ test('Clear all (🧹) works on the page you are on: Files clears the full boxes
   await b.click('.pageswitch button', 'Files');
   await b.click('.canvas-tools .undo');                                                 // one undo steps back through the Map reset
   await b.waitFor(`document.querySelector('.pageswitch')`);
+});
+
+test('The code panel can be dragged wider (or widened with one click), and put back', { skip }, async () => {
+  await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.card')`);
+  await b.click('.card .codebtn-head');
+  await b.waitFor(`document.querySelector('.drawer .ln')`);
+  await b.eval(`new Promise(r => setTimeout(r, 400))`);                                  // (it slides in first)
+  const width = () => b.eval<number>(`Math.round(document.querySelector('.drawer').getBoundingClientRect().width)`);
+  const w0 = await width();
+  const grip = await b.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector('.drawer-grip').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await b.drag(grip.x, grip.y, grip.x - 200, grip.y);
+  const w1 = await width();
+  assert.ok(w1 > w0 + 150, `dragging the edge left makes it wider (${w0} -> ${w1})`);
+  assert.equal(await b.eval(`getComputedStyle(document.documentElement).getPropertyValue('--drawer-w').trim()`), `${w1}px`, 'the buttons next to it move out of its way');
+  assert.equal(await b.eval(`document.querySelector('.drawer-wide').getAttribute('aria-label')`), 'Narrow the code panel', 'once it has been resized the button puts the usual width back');
+  await b.click('.drawer-wide');
+  await b.waitFor(`document.querySelector('.drawer-wide').getAttribute('aria-label') === 'Fit the code panel to the code'`);
+  assert.equal(await width(), w0, 'the usual width is back');
+  await b.click('.drawer-wide');                                                           // now it fits the panel to the code
+  await b.waitFor(`document.documentElement.style.getPropertyValue('--drawer-w') !== ''`);
+  assert.ok(await width() > w0, 'fit gives the code more room');
+  await b.eval(`document.querySelector('.drawer-grip').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  await b.waitFor(`document.documentElement.style.getPropertyValue('--drawer-w') === ''`);
+  assert.equal(await width(), w0, 'double-clicking the edge puts it back');
 });
 
 test('A </> button on every box opens the whole file in the code drawer (and says so when the file is longer than the drawer shows)', { skip }, async () => {

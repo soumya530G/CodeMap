@@ -2,9 +2,10 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execSync, spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:net';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { openBrowser, openCommand, serveWithFallback } from '../src/launch.js';
+import { lastPort, openBrowser, openCommand, rememberPort, runningServer, serveWithFallback } from '../src/launch.js';
 
 const CLI = join(process.cwd(), 'dist/cli.js');
 const running: ChildProcess[] = [];
@@ -12,15 +13,18 @@ before(() => { execSync('npm run build:cli', { stdio: 'ignore' }); });
 after(() => { running.forEach(p => p.kill()); rmSync('test/.tmp-cli', { recursive: true, force: true }); });
 
 /** Run the built CLI; resolves with its output and exit code once it exits. */
-const run = (args: string[], cwd = process.cwd()) => new Promise<{ code: number | null; out: string; err: string }>(ok => {
-  const p = spawn(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, CODEMAP_NO_OPEN: '1' } });
+const homes: string[] = [];
+const freshHome = () => { const h = mkdtempSync(join(tmpdir(), 'codemap-home-')); homes.push(h); return h; };   // each run gets its own config folder, so runs never see each other's servers
+after(() => homes.forEach(h => rmSync(h, { recursive: true, force: true })));
+const run = (args: string[], cwd = process.cwd(), home = freshHome()) => new Promise<{ code: number | null; out: string; err: string }>(ok => {
+  const p = spawn(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, CODEMAP_HOME: home, CODEMAP_NO_OPEN: '1' } });
   let out = '', err = '';
   p.stdout.on('data', d => (out += d)); p.stderr.on('data', d => (err += d));
   p.on('close', code => ok({ code, out, err }));
 });
 /** Start the server through the CLI and wait for its URL. */
-const start = (args: string[], cwd = process.cwd()) => new Promise<{ url: string; out: () => string }>((ok, fail) => {
-  const p = spawn(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, CODEMAP_NO_OPEN: '1' } });
+const start = (args: string[], cwd = process.cwd(), home = freshHome()) => new Promise<{ url: string; out: () => string }>((ok, fail) => {
+  const p = spawn(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, CODEMAP_HOME: home, CODEMAP_NO_OPEN: '1' } });
   running.push(p);
   let out = '';
   p.stdout.on('data', d => { out += d; const m = /http:\/\/localhost:(\d+)/.exec(out); if (m) ok({ url: m[0], out: () => out }); });
@@ -53,7 +57,7 @@ test('bad input gives a clear message and a non-zero exit', async () => {
 
 test('--help prints the usage and exits 0', async () => {
   const r = await run(['--help']);
-  assert.equal(r.code, 0); assert.match(r.out, /codemap \[dir\]/); assert.match(r.out, /--no-open/);
+  assert.equal(r.code, 0); assert.match(r.out, /codemap \[OPTIONS\] \[DIR\]/); assert.match(r.out, /--no-open/); assert.doesNotMatch(r.out, /\x1b\[/, 'plain text when not on a terminal');
 });
 
 test('`codemap analyze` writes the graph file', async () => {
@@ -248,4 +252,72 @@ test('`codemap diff`: what a change did (text, --json, --markdown), --fail-on-br
   const bad = await run2(['diff', 'no-such-branch', '--dir', d]); assert.equal(bad.code, 1); assert.match(bad.err, /does not know "no-such-branch"/);
   assert.equal((await run2(['diff', 'a..b', '--dir', d])).code, 1, 'a range is not a revision here');
   assert.match((await run2(['diff', '--dir', 'https://github.com/o/r'])).err, /local git repository/);
+});
+
+test('ports: the default takes a free one when busy; a project keeps its port; a second codemap on the same project opens the running one; other projects get their own', async () => {
+  const home = freshHome();
+  const { srv, port: busy } = await occupy();
+  try {
+    const any = await serveWithFallback('test/fixtures/api', busy, {}, true, 1, true);           // the OS picks a free port when the wanted one is taken
+    try { assert.notEqual(any.port, busy); assert.ok(any.port > 0); } finally { any.server.close(); }
+  } finally { srv.close(); }
+
+  const first = await start(['test/fixtures/api'], process.cwd(), home);                         // no -p: the default way
+  assert.equal(await rootOf(first.url), 'api');
+  const again = await run(['test/fixtures/api'], process.cwd(), home);
+  assert.equal(again.code, 0, again.err);
+  assert.match(again.out, /already running[\s\S]*http:\/\/localhost:\d+/);
+  assert.ok(again.out.includes(first.url), 'it points at the running one, no second server');
+
+  const other = await start(['test/fixtures/calls'], process.cwd(), home);                       // a different project: its own server, on another port
+  assert.notEqual(other.url, first.url);
+  assert.equal(await rootOf(other.url), 'calls');
+
+  const forced = await run(['test/fixtures/api', '-p', String(Number(new URL(first.url).port))], process.cwd(), home);
+  assert.equal(forced.code, 1, 'an explicit busy port is still an error, not a silent reuse');
+
+  const withFlags = await start(['test/fixtures/api', '--ignore', 'zzz-nothing/'], process.cwd(), home);   // different options: not the same reading, so a new server
+  assert.notEqual(withFlags.url, first.url);
+});
+
+test('the remembered port and the running-server check never trust a stale or foreign file', async () => {
+  const home = freshHome(); process.env.CODEMAP_HOME = home;
+  try {
+    assert.equal(lastPort('/some/project'), undefined);
+    rememberPort('/some/project', 4555);
+    assert.equal(lastPort('/some/project'), 4555); assert.equal(lastPort('/other/project'), undefined);
+    assert.equal(await runningServer('/some/project', (async () => { throw new Error('nobody home'); }) as unknown as typeof fetch), undefined, 'nothing answering: not running');
+    const answers = (id: string) => (async () => ({ json: async () => ({ meta: { id } }) })) as unknown as typeof fetch;
+    assert.equal(await runningServer('/some/project', answers('somebody-else')), undefined, 'something else is on that port now');
+    const { projectId } = await import('../src/state.js');
+    assert.equal(await runningServer('/some/project', answers(projectId('/some/project'))), 'http://localhost:4555');
+  } finally { delete process.env.CODEMAP_HOME; }
+});
+
+test('help: the overview lists every command, each command has its own help, and every flag the CLI reads is documented', async () => {
+  const { commands, helpFor } = await import('../src/help.js');
+  const overview = (await run(['--help'])).out;
+  for (const c of Object.keys(commands)) assert.ok(overview.includes(c), `the overview lists ${c}`);
+  const all = (await Promise.all(['--help', ...Object.keys(commands)].map(c => helpFor(c === '--help' ? undefined : c, false)))).join('\n');
+  for (const flag of ['--port', '--no-open', '--ignore', '--no-gitignore', '--max-file-kb', '--dir', '--depth', '--budget', '--write', '--check', '--ref', '--subdir', '--max-size', '--head', '--refresh', '--json', '--markdown', '--fail-on-broken', '--out', '-o', '-p']) assert.ok(all.includes(flag), `${flag} is in the help`);
+  const diff = (await run(['diff', '--help'])).out;
+  assert.match(diff, /codemap diff/); assert.match(diff, /--fail-on-broken/); assert.doesNotMatch(diff, /--no-open/, 'a command shows only its own options');
+  assert.match((await run(['blast', '-h'])).out, /--depth/);
+});
+
+test('--flag=value works like --flag value (the help shows that form)', async () => {
+  const { url } = await start(['test/fixtures/api', '--port=0', '--no-open']);
+  assert.equal(await rootOf(url), 'api');
+  const r = await run(['analyze', 'test/fixtures/api', '--out=test/.tmp-cli/eq.json']);
+  assert.equal(r.code, 0, r.err); assert.ok(existsSync('test/.tmp-cli/eq.json'));
+});
+
+test('the terminal commands keep and reuse the reading cache too (same answer, saved under the config folder, never in the project)', async () => {
+  const home = freshHome();
+  const a = await run(['dead', '--dir', 'test/fixtures/api', '--json'], process.cwd(), home);
+  assert.equal(a.code, 0, a.err);
+  assert.ok(existsSync(join(home, 'parse')), 'the cache was saved');
+  const b = await run(['dead', '--dir', 'test/fixtures/api', '--json'], process.cwd(), home);
+  assert.equal(b.out, a.out, 'the same answer from the saved readings');
+  assert.equal(existsSync('test/fixtures/api/.codemap'), false);
 });

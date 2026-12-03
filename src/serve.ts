@@ -14,7 +14,8 @@ import type { DiffResult } from './shared/diff.js';
 import { fetchRepo, cleanRef, cleanSubdir, clearRepos, listRepos, parseRepoLink, removeRepo, repoKey, prNames, cacheRoot as repoCache, type RepoSpec, type PrMeta } from './repo.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { analyze, type CachedFile, type Options } from './analyzer/analyze.js';
+import { analyze, projectFingerprint, type CachedFile, type Options } from './analyzer/analyze.js';
+import { loadParseCache, saveParseCache } from './analyzer/diskcache.js';
 import { langOf } from './analyzer/walk.js';
 import { mergeState, readState, sanitize } from './state.js';
 
@@ -24,8 +25,12 @@ const TYPES: Record<string, string> = {
 
 /** Start the visualizer server. `port` 0 picks a free port. Returns the server (so tests can close it) and the port. */
 export function serve(projectArg: string, port: number, baseOpts: Options = {}, quiet = false): Promise<{ server: Server; port: number }> {
-  const opts: Options = { ...baseOpts, cache: new Map<string, CachedFile>() }; // makes Refresh re-parse only changed files
   const project = resolve(projectArg);
+  // The cache makes a reload re-read only changed files; it is also kept on disk, so a restart does not start from scratch.
+  const cache: Map<string, CachedFile> = existsSync(project) && statSync(project).isDirectory() ? loadParseCache(project) : new Map();
+  let savedAs = new Map(cache);                                         // what is already on disk (to know when there is something new to save)
+  let lastFp: string | undefined;
+  const opts: Options = { ...baseOpts, cache, onFingerprint: fp => { lastFp = fp; } };
   if (!existsSync(project) || !statSync(project).isDirectory()) {
     console.error(`error: "${project}" is not a directory. Pass the path of a real project folder.`);
     process.exit(1);
@@ -99,7 +104,7 @@ export function serve(projectArg: string, port: number, baseOpts: Options = {}, 
     for await (const c of req) { size += (c as Buffer).length; if (size > 20_000) throw new Error('too big'); chunks.push(c as Buffer); }
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   };
-  type Packed = { json: string; gz?: Buffer; at: number };
+  type Packed = { json: string; gz?: Buffer; at: number; fp?: string };
   let packed: Packed | undefined;
   let job: Promise<Packed> | undefined;
   /** A reading younger than this counts as fresh (the one made at startup is still good when the browser opens a moment later). */
@@ -110,7 +115,9 @@ export function serve(projectArg: string, port: number, baseOpts: Options = {}, 
     job = (refresh ? refetch().catch(e => { console.error(`CodeMap: could not fetch the repository again: ${(e as Error).message}`); }) : Promise.resolve())
       .then(() => analyze(project, opts))
       .then(g => { if (repoInfo) g.root = repoInfo.name;   // a downloaded copy lives in a folder called 'tree': show the repository's own name
-        remember(g); packed = { json: JSON.stringify(g), at: Date.now() }; return packed; })
+        remember(g); packed = { json: JSON.stringify(g), at: Date.now(), fp: lastFp };
+        if (cache.size !== savedAs.size || [...cache].some(([k, v]) => savedAs.get(k) !== v)) { savedAs = new Map(cache); void saveParseCache(project, cache); }
+        return packed; })
       .finally(() => { job = undefined; });
     return job;
   };
@@ -127,8 +134,14 @@ export function serve(projectArg: string, port: number, baseOpts: Options = {}, 
       const url = new URL(req.url ?? '/', 'http://localhost');
       if (url.pathname === '/graph.json') {
         res.setHeader('content-type', 'application/json');
-        const reuse = packed && Date.now() - packed.at < freshMs();         // read a moment ago (e.g. at startup): good enough
-        const p = await getGraph(url.searchParams.has('refresh') ? true : !reuse);   // ?refresh=1 (the Sync button) always reads again
+        const sync = url.searchParams.has('refresh');                       // the Sync button
+        let reuse = !sync && !!packed && Date.now() - packed.at < freshMs();  // read a moment ago (e.g. at startup): good enough
+        // Otherwise a quick look at file sizes and dates tells whether anything changed; if not, the graph we have is still right.
+        if (!reuse && packed?.fp && !job && !repoInfo) {
+          try { if (projectFingerprint(project, baseOpts) === packed.fp) { packed.at = Date.now(); reuse = true; } } catch { /* read it again */ }
+        }
+        const p = await getGraph(!reuse);
+        res.setHeader('x-codemap-graph', reuse ? 'reused' : 'rebuilt');       // (so tests, and curious people, can see which)
         if (/\bgzip\b/.test(String(req.headers['accept-encoding']))) { res.setHeader('content-encoding', 'gzip'); res.end(p.gz ??= gzipSync(p.json)); }
         else res.end(p.json);
         return;

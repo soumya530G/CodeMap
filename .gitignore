@@ -3,3 +3,6 @@ dist/
 *.graph.json
 .shots/
 test/.tmp-*/
+
+# personal notes
+TODO.md

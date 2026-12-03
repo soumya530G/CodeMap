@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { analyze } from './analyzer/analyze.js';
-import { openBrowser, serveWithFallback } from './launch.js';
+import { analyzeCached } from './analyzer/diskcache.js';
+import { lastPort, openBrowser, rememberPort, runningServer, serveWithFallback } from './launch.js';
 import { runMcp } from './mcp.js';
 import { compareCommits, compareProject, NotARepoError } from './changes.js';
 import { renderMarkdown, renderText } from './shared/diff.js';
@@ -12,62 +12,30 @@ import { buildContext, currentBlock, isCurrent, withBlock } from './shared/conte
 import { blastRadius, buildIndex, deadCode, missingCount, missingThings, describe, find, pathBetween, whoUses, type QueryIndex } from './shared/query.js';
 import type { GNode } from './analyzer/types.js';
 
-const USAGE = `CodeMap: explore how a codebase fits together, in your browser.
+const USAGE = 'Run "codemap --help" to see the commands and options.';   // (the full help lives in help.ts)
 
-usage:
-  codemap [dir]                 open the visualizer for dir (default: the current folder)
-  codemap analyze [dir] [-o graph.json]    just write the graph, no UI
-  codemap <repo link>           open a repository by link (https or ssh: GitHub, GitLab, Forgejo, Gitea, any git host); downloaded with plain git, nothing from it is run
-  codemap cache [list|clear|rm <key>]      see or empty the downloaded repositories
-  codemap run [--dir D] -- <command…>      run your own command (e.g. pytest, npm test, python app.py) as usual; when it prints an error trace, the open page
-                                           for D (default: this folder) opens the "trace this error" page by itself
-  codemap watch <logfile> [--dir D]        the same for a log file that something else writes to (new error traces in it are caught)
-
-questions (answers from the code itself; add --json for scripts and AI agents):
-  codemap diff [base]           what a change did to the structure: files, functions, endpoints, dependencies, what it broke, what to look at.
-                                base: a branch, tag or commit (default: where this branch left main; on main: your uncommitted work). --head <rev> compares
-                                two committed versions instead of your working folder; --markdown for a pull-request comment; --fail-on-broken exits 3 if it broke something
-  codemap context               a compact map of the project for AI assistants (--budget <tokens>, default 1500)
-  codemap context --write FILE  put that map into FILE (e.g. AGENTS.md or CLAUDE.md) between CodeMap markers; the rest of the file is never touched
-  codemap context --check FILE  exit 3 if the map in FILE is out of date (for CI)
-  codemap mcp                   run CodeMap as an MCP server (stdio) for AI assistants: Claude Code, Cursor, VS Code... (read-only, local)
-  codemap who-uses <thing>      who references it (functions, files), with lines
-  codemap blast <thing>         if you change it, what breaks: callers of callers, files, endpoints
-  codemap path <a> <b>          how a reaches b (shortest chain of calls / imports)
-  codemap missing               things used but not there: imports of names or files that do not exist, calls to methods the class does not have
-  codemap dead                  what nothing seems to use: files, functions/classes, endpoints (no <thing> needed)
-    <thing> is a symbol name, a file path or name, path#name, or an endpoint like "GET /users".
-    Use --dir <folder or repo link> for another project (default: the current folder) and --depth <n> to limit blast.
-
-options:
-  --ref <branch|tag|commit>     for a repo link: which version to open (default: the default branch)
-  --subdir <folder>             for a repo link: open just this folder of the repository
-  --max-size <MB>               for a repo link: stop if the download is bigger than this (default 500)
-  --refresh                     for a repo link: fetch again even if it was fetched a few minutes ago
-  -p, --port <n>                port to listen on (default 4173; if busy, the next free one)
-  --no-open                     don't open the browser automatically
-  --ignore <pattern>            extra .gitignore-style pattern to skip (repeatable)
-  --no-gitignore                don't read .gitignore files
-  --max-file-kb <n>             skip files bigger than this (default 1000)
-  -h, --help                    this help
-
-Settings can also live in <dir>/codemap.config.json.`;
-
-const VALUE_FLAGS = new Set(['-o', '-p', '--port', '--ignore', '--max-file-kb', '--dir', '--depth', '--budget', '--write', '--check', '--ref', '--subdir', '--max-size', '--head']);
+const VALUE_FLAGS = new Set(['-o', '--out', '-p', '--port', '--ignore', '--max-file-kb', '--dir', '--depth', '--budget', '--write', '--check', '--ref', '--subdir', '--max-size', '--head']);
 const rawArgs = process.argv.slice(2);
 // `codemap run [--dir D] -- <your command…>`: everything after "--" is the command, and is not ours to read (so "-h" or "--dir" in it stay its own)
 const cut = rawArgs[0] === 'run' ? rawArgs.indexOf('--') : -1;
 const args = cut >= 0 ? rawArgs.slice(0, cut) : rawArgs;
 const childCmd = cut >= 0 ? rawArgs.slice(cut + 1) : [];
 
-if (args.includes('-h') || args.includes('--help')) { console.log(USAGE); process.exit(0); }
+if (args.includes('-h') || args.includes('--help')) {
+  const { helpFor, commands } = await import('./help.js');
+  const word = args.find(a => !a.startsWith('-') && Object.hasOwn(commands, a));          // `codemap diff --help` explains diff; anything else: the overview
+  console.log(await helpFor(word));
+  process.exit(0);
+}
 
 // split the command line into positionals and flags
 const positional: string[] = [];
 const values = new Map<string, string[]>();
 const switches = new Set<string>();
 for (let i = 0; i < args.length; i++) {
-  const a = args[i];
+  let a = args[i];
+  const eq = a.startsWith('--') ? a.indexOf('=') : -1;                          // --port=5000 means the same as --port 5000
+  if (eq > 0 && VALUE_FLAGS.has(a.slice(0, eq))) { (values.get(a.slice(0, eq)) ?? values.set(a.slice(0, eq), []).get(a.slice(0, eq))!).push(a.slice(eq + 1)); continue; }
   if (VALUE_FLAGS.has(a)) {
     const v = args[++i];
     if (v === undefined) { console.error(`error: ${a} needs a value\n\n${USAGE}`); process.exit(1); }
@@ -160,7 +128,7 @@ if (positional[0] === 'run' || positional[0] === 'watch') {
   const budget = one('--budget') === undefined ? 1500 : Number(one('--budget'));
   if (!Number.isInteger(budget) || budget < 150 || budget > 50_000) { console.error(`error: "${one('--budget')}" is not a valid budget (a whole number of tokens, 150 to 50000)`); process.exit(1); }
   const root = resolve(await resolveDir(one('--dir') ?? positional[1] ?? '.', false));
-  const g = await analyze(root, opts);
+  const g = await analyzeCached(root, opts);
   const ctx = buildContext(g, budget);
   const target = one('--write') ?? one('--check');
   if (!target) { console.log(ctx.text.trimEnd()); process.exit(0); }
@@ -179,9 +147,9 @@ if (positional[0] === 'run' || positional[0] === 'watch') {
 } else if (QUESTIONS.has(positional[0] ?? '')) {
   await runQuestion(positional[0], positional.slice(1));
 } else if (analyzeMode) {
-  const out = one('-o') ?? 'graph.json';
+  const out = one('-o', '--out') ?? 'graph.json';
   const t0 = Date.now();
-  const g = await analyze(await resolveDir(dir, false), opts);
+  const g = await analyzeCached(resolve(await resolveDir(dir, false)), opts);
   const ms = Date.now() - t0;
   mkdirSync(dirname(resolve(out)), { recursive: true });                    // -o some/new/folder/graph.json just works
   writeFileSync(out, JSON.stringify(g, null, 1));
@@ -196,7 +164,16 @@ if (positional[0] === 'run' || positional[0] === 'watch') {
   try {
     // an explicit port is respected exactly; the default quietly moves on if 4173 is busy
     const shown = await resolveDir(dir, true);                                       // a repo link is downloaded first
-    const { port } = portArg === undefined ? await serveWithFallback(shown, wanted, opts) : await serveWithFallback(shown, wanted, opts, true, 1);
+    const plain = !opts.patterns.length && opts.respectGitignore === undefined && opts.maxFileKB === undefined;
+    const already = portArg === undefined && plain ? await runningServer(shown) : undefined;   // this project is already being served: open that one
+    if (already) {
+      console.log(`CodeMap is already running for ${resolve(dir)} → ${already}`);
+      if (!switches.has('--no-open') && !process.env.CODEMAP_NO_OPEN) openBrowser(already);
+      process.exit(0);
+    }
+    // an explicit port is respected exactly; otherwise: the port this project had last time (or 4173), and if that is busy, any free one
+    const { port } = portArg === undefined ? await serveWithFallback(shown, lastPort(shown) ?? wanted, opts, true, 1, true) : await serveWithFallback(shown, wanted, opts, true, 1);
+    rememberPort(shown, port);
     const url = `http://localhost:${port}`;
     console.log(`CodeMap → ${url}   (reading ${resolve(dir)})\nPress Ctrl+C to stop.`);
     if (!switches.has('--no-open') && !process.env.CODEMAP_NO_OPEN) openBrowser(url);
@@ -213,7 +190,7 @@ async function runQuestion(cmd: string, things: string[]): Promise<never> {
   const depth = depthArg === undefined ? 10 : Number(depthArg);
   if (!Number.isInteger(depth) || depth < 1) { console.error(`error: "${depthArg}" is not a valid depth`); process.exit(1); }
 
-  const g = await analyze(await resolveDir(one('--dir') ?? '.', false), opts);
+  const g = await analyzeCached(resolve(await resolveDir(one('--dir') ?? '.', false)), opts);
   const ix = buildIndex(g);
   const pick = (text: string): GNode => {
     const m = find(ix, text);

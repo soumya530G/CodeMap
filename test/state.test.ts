@@ -111,8 +111,23 @@ test('a web page on another site cannot write your state', async () => {
   } finally { s.server.close(); }
 });
 
+test('every true/false filter the viewer defines is accepted by the server (that is how Test files was once not remembered)', async () => {
+  const { DEFAULT_FILTERS } = await import('../viewer/src/filters.js');
+  const bools = Object.entries(DEFAULT_FILTERS).filter(([, v]) => typeof v === 'boolean').map(([k]) => k);
+  const r = sanitize({ project: { filters: Object.fromEntries(bools.map(k => [k, true])) } });
+  assert.ok(typeof r !== 'string', String(r));
+  assert.deepEqual(Object.keys((r as { project: { filters: object } }).project.filters).sort(), bools.sort());
+});
+
+test('pinned Tree folders: a short list of strings is kept, anything else is refused', () => {
+  const ok = sanitize({ project: { treePins: ['dir:src', 'dir:src/api'] } });
+  assert.deepEqual((ok as { project: { treePins: string[] } }).project.treePins, ['dir:src', 'dir:src/api']);
+  assert.match(String(sanitize({ project: { treePins: 'dir:src' } })), /treePins/);
+  assert.match(String(sanitize({ project: { treePins: Array(20).fill('dir:x') } })), /treePins/);
+});
+
 test('sanitize keeps every filter option the viewer has (a missing one would silently not be remembered) and the filters version', () => {
-  const all = ['showStd', 'showExternal', 'showSamePkg', 'showInside', 'showUsedBy', 'showSource', 'showDebug', 'showLines', 'groupByFile', 'showUnmatched', 'showExternalApi'];
+  const all = ['showStd', 'showExternal', 'showSamePkg', 'showInside', 'showUsedBy', 'showSource', 'showDebug', 'showLines', 'groupByFile', 'showUnmatched', 'showExternalApi', 'showTests'];
   const r = sanitize({ project: { filters: { ...Object.fromEntries(all.map(k => [k, true])), v: 2 } } });
   assert.ok(typeof r !== 'string', String(r));
   assert.deepEqual(Object.keys((r as { project: { filters: object } }).project.filters).sort(), [...all, 'v'].sort());

@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { resolve as absPath, basename } from 'node:path';
 import { walk, langOf, readText } from './walk.js';
 import { getParser } from './parser.js';
@@ -51,6 +52,8 @@ export interface Options {
   maxFileKB?: number;           // default 1000
   /** Per-file results keyed by path; reused when size + mtime are unchanged. Pass the same Map across calls (the server does). */
   cache?: Map<string, CachedFile>;
+  /** Called with the project's fingerprint as soon as the file list is known (before reading), see fingerprint(). */
+  onFingerprint?: (fp: string) => void;
 }
 
 export interface CachedFile { size: number; mtimeMs: number; maxBytes: number; loc?: number; facts?: FileFacts }
@@ -65,17 +68,40 @@ function loadConfig(root: string): Options {
   } catch (e) { throw new Error(`codemap.config.json is not valid JSON: ${(e as Error).message}`); }
 }
 
-const PROFILE = !!process.env.CODEMAP_PROFILE;
-const lap = (() => { let t = Date.now(); return (label: string) => { if (PROFILE) { console.error(`  [profile] ${label}: ${Date.now() - t}ms`); } t = Date.now(); }; })();
-
-export async function analyze(rootArg: string, opts: Options = {}): Promise<Graph> {
-  const root = absPath(rootArg);
+function walkOf(root: string, opts: Options) {
   const cfg = loadConfig(root);
   const merged: Options = {
     ignore: opts.ignore, patterns: [...(cfg.patterns ?? []), ...(opts.patterns ?? [])],
     respectGitignore: opts.respectGitignore ?? cfg.respectGitignore, maxFileKB: opts.maxFileKB ?? cfg.maxFileKB, cache: opts.cache,
   };
-  const { dirs, files, skipped } = walk(root, { extraIgnore: merged.ignore, patterns: merged.patterns, respectGitignore: merged.respectGitignore });
+  const w = walk(root, { extraIgnore: merged.ignore, patterns: merged.patterns, respectGitignore: merged.respectGitignore });
+  return { merged, ...w };
+}
+
+/** One short string that changes when any file is added, removed, resized or touched (or the config changes). Same fingerprint = same graph. */
+function fingerprintOf(root: string, dirs: string[], files: string[], maxFileKB: number | undefined): string {
+  const h = createHash('sha1').update(`${maxFileKB ?? ''}|${dirs.join('\n')}|`);
+  for (const f of files) {
+    try { const s = statSync(`${root}/${f}`); h.update(`${f}:${s.size}:${Math.round(s.mtimeMs)}\n`); } catch { h.update(`${f}:gone\n`); }
+  }
+  try { const s = statSync(`${root}/codemap.config.json`); h.update(`cfg:${s.size}:${Math.round(s.mtimeMs)}`); } catch { /* none */ }
+  return h.digest('hex');
+}
+
+/** The quick check a reload makes: walk the folder and look at sizes and dates, without reading or parsing anything. */
+export function projectFingerprint(rootArg: string, opts: Options = {}): string {
+  const root = absPath(rootArg);
+  const { merged, dirs, files } = walkOf(root, opts);
+  return fingerprintOf(root, dirs, files, merged.maxFileKB);
+}
+
+const PROFILE = !!process.env.CODEMAP_PROFILE;
+const lap = (() => { let t = Date.now(); return (label: string) => { if (PROFILE) { console.error(`  [profile] ${label}: ${Date.now() - t}ms`); } t = Date.now(); }; })();
+
+export async function analyze(rootArg: string, opts: Options = {}): Promise<Graph> {
+  const root = absPath(rootArg);
+  const { merged, dirs, files, skipped } = walkOf(root, opts);
+  if (opts.onFingerprint) opts.onFingerprint(fingerprintOf(root, dirs, files, merged.maxFileKB));
   lap('walk');
   const maxBytes = (merged.maxFileKB ?? 1000) * 1024;
   let tooBig = 0, parsed = 0, cacheHits = 0;
@@ -105,6 +131,12 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
   }
   const filesByDir = new Map<string, string[]>();
   for (const x of files) { const d = posix.dirname(x); (filesByDir.get(d) ?? filesByDir.set(d, []).get(d)!).push(x); }
+  const goFilesCache = new Map<string, string[]>();
+  const goFilesIn = (dir: string): string[] => {                                // the .go files of a folder, worked out once per folder (it used to be redone for every call)
+    let l = goFilesCache.get(dir);
+    if (!l) goFilesCache.set(dir, l = (filesByDir.get(dir) ?? []).filter(x => langOf(x) === 'go'));
+    return l;
+  };
   const facts = new Map<string, FileFacts>();
   for (const f of files) {
     const lang = langOf(f);
@@ -251,7 +283,7 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
             if (r.files.length && imp.alias !== '.' && imp.alias !== '_' && !fx.goLocal?.includes(pkgName ?? '') && !goMissing.some(m => m.name === u.name && m.line === u.line)
                 && !r.files.some(pf => facts.get(pf)?.pkg === 'main')) {            // (a `package main` cannot normally be imported: the few tests that do it use tricks)
               const re = wordRe(u.name);
-              const dirFiles = (r.dir !== undefined ? (filesByDir.get(r.dir) ?? []).filter(x => langOf(x) === 'go') : []).concat(r.files);   // every .go file of the folder, tests included
+              const dirFiles = (r.dir !== undefined ? goFilesIn(r.dir) : []).concat(r.files);   // every .go file of the folder, tests included
               const texts = [...new Set(dirFiles)].map(pf => { if (!textCache.has(pf)) textCache.set(pf, readText(root, pf, maxBytes)); return textCache.get(pf); });
               if (texts.every(x => x !== undefined && !re.test(x)))
                 goMissing.push({ kind: 'package', name: u.name, owner: pkgName ?? imp.spec, line: u.line, in: r.dir ?? imp.spec, suggest: similarName(u.name, defs.keys()) });
@@ -342,7 +374,7 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
           if (file) emit(symId(file, want), m.line, m.member, false);
         } else {                                                                  // type from the same package, another file
           const dir = posix.dirname(f);
-          const file = goMethods(`${dir}\u0000pkg`, (filesByDir.get(dir) ?? []).filter(x => langOf(x) === 'go')).get(want);   // indexed once per package dir
+          const file = goMethods(`${dir}\u0000pkg`, goFilesIn(dir)).get(want);   // indexed once per package dir
           if (file && file !== f) emit(symId(file, want), m.line, m.member, false);
         }
       } else {                                                                    // ---- heuristic: typed variable, JS/TS + Python
@@ -433,7 +465,7 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
     const lang = langOf(f)!;
     if (lang === 'go') {
       const dir = posix.dirname(f);
-      const methods = goMethods(`${dir}\u0000pkg`, (filesByDir.get(dir) ?? []).filter(x => langOf(x) === 'go'));   // the same index the typed-variable calls use
+      const methods = goMethods(`${dir}\u0000pkg`, goFilesIn(dir));   // the same index the typed-variable calls use
       for (const sc of fx.selfCalls) {
         const want = `${sc.cls}.${sc.member}`, file = methods.get(want);
         if (file) addEdge({ from: fileId(f), to: symId(file, want), kind: 'uses', confidence: 'exact', ...(file === f ? { sameFile: true } : { samePkg: true }), names: [sc.member] }, sc.line);

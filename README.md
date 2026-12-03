@@ -24,9 +24,11 @@ codemap            # reads the current folder and opens it in your browser
 ```
 
 You do the clone, install and link **once**, not per project: nothing is installed into, or written to, your projects. Next time, just run `codemap` in whichever project you want to look at.
-Looking at several projects at once? Run `codemap` in each folder (separate terminals); each gets its own port and browser tab.
+Looking at several projects at once (say, two VS Code windows)? Run `codemap` in each folder; each project gets its own port and browser tab. Ports never clash: `codemap` first tries the port that project used last time (else 4173), and if that is taken it simply asks your operating system for any free one. Running `codemap` again in a project that is **already being served** just opens the running one instead of reading everything a second time. Want a specific port? `codemap -p 5000` (an explicit port is respected exactly: if it is busy you get an error, not a surprise).
 
-That's it: it picks a free port (4173 if available), opens the page, and keeps running until you press `Ctrl+C`. The page picks up your latest code when you press the **Sync latest code** button (the two circling arrows, top right), and only re-parses the files that changed. Reloading the page reads the project again, so a reload shows your latest edits too; the project is read in the background as soon as `codemap` starts (so the page opens sooner), and requests that arrive together share one reading.
+That's it: it picks a free port (4173 if available), opens the page, and keeps running until you press `Ctrl+C`. The page picks up your latest code when you press the **Sync latest code** button (the two circling arrows, top right), and only re-parses the files that changed. Reloading the page shows your latest edits too: CodeMap takes a quick look at the files' sizes and dates, and only if something changed does it read the project again (only the changed files are re-parsed); if nothing changed, the graph it already has is sent back at once. The project is read in the background as soon as `codemap` starts (so the page opens sooner), and requests that arrive together share one reading.
+
+**Big projects start faster the second time.** What was read from each file is kept in your user config folder (`~/.config/codemap/parse/`, one small compressed file per project, never inside the project), so restarting `codemap` re-reads only the files that changed since. It is safe to delete, and it is ignored automatically after an upgrade of CodeMap or if the file is damaged. The terminal commands (`who-uses`, `blast`, `dead`, `context`, `mcp`...) use the same cache. (On a 5,000-file project: about 53 s the first time, about 7 s after a restart, about 1 s for a page reload.)
 
 Prefer not to link it? `npm run serve -- /path/to/your/project` does the same from inside the CodeMap folder (run `npm run build` first if you changed anything).
 
@@ -63,6 +65,10 @@ folder you have explored, and finishing a folder gets a little celebration.
 thing each one is (`func`, `struct`, `class`, `const`...). Click a row to open the file that defines it; an arrow shows the link and the box you are on gets a yellow halo.
 Hover a row to preview where it goes. A trail at the top remembers the path you followed.
 
+**Big trees, kept small.** In a big project the Tree opens as a compact overview instead of thousands of boxes. Hover a folder and press **📌** to *pin* it: it becomes its own root, and you can pin up to four folders to compare them side by side (**＋** adds another, **✓ Done** finishes). **← Back** returns to the whole project, **Level 1 / 2 / 3 / All** opens the tree to that depth, and your pins are remembered per project. A search or a file-type filter opens the matching folders for you (capped, so a huge project never freezes).
+
+**Test files are hidden by default** in the Tree, Relations, API and Impact views, so you see the real code first. Tick **Test files** in ⚙ Filters to bring them back (Impact shows a small note about this for a few seconds, with a ✕ to close it). Opening a test file by search or link turns them on for you.
+
 **Folders.** Hover a folder in the Tree and press **↗** (or open `/?file=dir:src`, or `dir:.` for the whole project): the folder becomes a panel of small file boxes,
 with a dashed chip for each sub-folder. Click a chip to open that folder next to it (✕ closes it again), or **open all folders** to open everything inside
 (it asks first when that would be a lot of boxes). Nothing is drawn between files until you point at one: its arrows appear, the files it uses are outlined
@@ -81,7 +87,7 @@ On the canvas toolbar: **Undo**, **🔭 Visualize all** (opens every file the bo
 
 ![Following a call from file to file](docs/screenshots/relations.png)
 
-**Code drawer.** Hover a row and click `</>` to read the code behind it, in a panel on the right, next to the exact lines that use it.
+**Code drawer.** Hover a row and click `</>` to read the code behind it, in a panel on the right, next to the exact lines that use it. The panel is resizable: drag its left edge (double-click resets it), use the arrow keys on the edge, or press **⤢** to fit the width to the code. The width is remembered.
 
 ![The code drawer](docs/screenshots/code-drawer.png)
 
@@ -134,9 +140,12 @@ Anything else still appears in the tree, just without relations.
 
 ```bash
 codemap [dir]                              # the visualizer; dir defaults to the current folder
+codemap -p 5000                            # a port of your choice (default: this project's last port, else 4173, else any free one)
 codemap analyze [dir] -o graph.json        # just write the graph, no UI
-codemap --help
+codemap --help                             # every command and option; `codemap diff --help` explains one command
 ```
+
+Options can be written `--port 5000` or `--port=5000`.
 
 ### Ask questions from the terminal
 
@@ -309,7 +318,7 @@ The project is read when the server starts and again, changed files only, when a
 - It runs only on your machine. The only time it uses the network is when **you** open a repository by link (below), and then it talks only to that repository's own host, through your own git. There is no telemetry; fonts and the syntax highlighter are bundled.
 - The server listens on `127.0.0.1` only, and refuses any request whose `Host` header is not `localhost`, `127.0.0.1` or `[::1]`, so a web page you visit cannot reach it by rebinding a name to your machine.
 - The code drawer reads files through `/source`, which serves only **code files the analyzer found inside the project folder**. It refuses `..`, absolute paths, `.env`-style files and anything else, and never returns more than 400 lines at once (or, for the code view's "whole file", a file over the size limit).
-- CodeMap remembers a few things for you: which files you have explored, your filters, whether you closed the Start card, and your colour/size/toolbar choices. They are saved in your user config folder (`~/.config/codemap/` on Linux, per project and keyed by the project's full path, so they survive a port change and two folders with the same name never mix). Nothing is ever written inside your project. Set `CODEMAP_HOME` to move the folder; delete it to forget everything.
+- CodeMap remembers a few things for you: which files you have explored, your filters, whether you closed the Start card, and your colour/size/toolbar choices. They are saved in your user config folder (`~/.config/codemap/` on Linux, per project and keyed by the project's full path, so they survive a port change and two folders with the same name never mix). Nothing is ever written inside your project. Next to your saved state the config folder also holds the reading cache (`parse/`) and each project's last port (`ports/`). Set `CODEMAP_HOME` to move the folder; delete it to forget everything.
 
 ## Limitations
 

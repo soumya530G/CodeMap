@@ -3,7 +3,8 @@ import { resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { analyze, type CachedFile, type Options } from './analyzer/analyze.js';
+import { type Options } from './analyzer/analyze.js';
+import { analyzeCached, loadParseCache } from './analyzer/diskcache.js';
 import type { GNode, Graph } from './analyzer/types.js';
 import { blastRadius, buildIndex, deadCode, describe, find, missingCount, missingThings, pathBetween, whoUses, type QueryIndex } from './shared/query.js';
 import { parseTrace, resolveTrace } from './shared/trace.js';
@@ -27,7 +28,7 @@ type Loaded = { g: Graph; ix: QueryIndex; idx: Index; at: number };
 
 export async function runMcp(projectArg: string, baseOpts: Options = {}): Promise<void> {
   const project = resolve(projectArg);
-  const opts: Options = { ...baseOpts, cache: new Map<string, CachedFile>() };
+  const opts: Options = { ...baseOpts, cache: loadParseCache(project) };   // (kept on disk too, so the assistant's next session starts fast)
   const freshMs = Number(process.env.CODEMAP_MCP_FRESH_MS ?? 10_000);
   const maxBytes = (opts.maxFileKB ?? 1000) * 1024;
 
@@ -37,7 +38,7 @@ export async function runMcp(projectArg: string, baseOpts: Options = {}): Promis
   const load = (refresh = false): Promise<Loaded> => {
     if (job) return job;
     if (loaded && !refresh && Date.now() - loaded.at < freshMs) return Promise.resolve(loaded);
-    job = analyze(project, opts)
+    job = analyzeCached(project, opts)
       .then(g => (loaded = { g, ix: buildIndex(g), idx: viewerIndex(g as never), at: Date.now() }))
       .finally(() => { job = undefined; });
     return job;

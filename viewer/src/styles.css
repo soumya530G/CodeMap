@@ -183,7 +183,7 @@ main { flex: 1; min-height: 0; position: relative; }
 .canvas-bar { position: absolute; top: 14px; left: 18px; right: 18px; z-index: 5; display: flex; align-items: center; gap: 8px; pointer-events: none; }
 .canvas-bar > *, .canvas-bar .canvas-tools > * { pointer-events: auto; }
 .canvas-tools { display: flex; gap: 8px; flex: none; pointer-events: none; }
-.drawer ~ .canvas-bar { right: calc(min(560px, 48%) + 18px); }
+.drawer ~ .canvas-bar { right: calc(var(--drawer-w, min(560px, 48%)) + 18px); }
 .tool.fold { padding: 2px 11px 0; font-size: 16px; }
 /* "Tidy up": boxes slide to their new spot (only while tidying, so dragging stays instant) */
 .react-flow.tidying .react-flow__node { transition: transform .55s cubic-bezier(.3, .8, .3, 1); }
@@ -224,7 +224,7 @@ main { flex: 1; min-height: 0; position: relative; }
   border-radius: 8px; padding: 0 6px; cursor: pointer; opacity: 0; transition: opacity .12s; }
 .row:hover .codebtn, .codebtn:focus-visible { opacity: 1; }
 .codebtn:hover { background: color-mix(in srgb, var(--blue) 14%, var(--surface)); }
-.drawer { position: absolute; top: 0; right: 0; bottom: 0; z-index: 30; width: min(560px, 48%); display: flex; flex-direction: column;
+.drawer { position: absolute; top: 0; right: 0; bottom: 0; z-index: 30; width: var(--drawer-w, min(560px, 48%)); display: flex; flex-direction: column;
   background: var(--surface); border-left: 3px solid var(--line-strong); box-shadow: -10px 0 30px #2a3a8a22; animation: slide .25s cubic-bezier(.2, .9, .3, 1); }
 @keyframes slide { from { transform: translateX(40px); opacity: 0; } to { transform: none; opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .drawer { animation: none; } }
@@ -234,6 +234,13 @@ main { flex: 1; min-height: 0; position: relative; }
 .drawer .kind { font-size: 12px; font-weight: 800; color: var(--muted); background: var(--surface-2); border-radius: 999px; padding: 1px 10px; }
 .drawer .dw { margin-top: 4px; color: var(--muted); font-weight: 700; font-size: var(--fs-small); }
 .drawer .start-x { top: 12px; right: 14px; }
+.drawer-grip { position: absolute; left: -6px; top: 0; bottom: 0; width: 12px; cursor: col-resize; z-index: 2; touch-action: none; }
+.drawer-grip::after { content: ''; position: absolute; left: 4px; top: 50%; width: 4px; height: 44px; margin-top: -22px; border-radius: 4px; background: var(--line-strong); opacity: .55; transition: opacity .12s, background .12s; }
+.drawer-grip:hover::after, .drawer-grip:focus-visible::after { opacity: 1; background: var(--blue); }
+.drawer-grip:focus-visible { outline: none; }
+.drawer-wide { position: absolute; top: 12px; right: 52px; font: inherit; font-size: 16px; font-weight: 900; color: var(--muted); background: transparent; border: 0; cursor: pointer; padding: 2px 6px; border-radius: 8px; line-height: 1; }
+.drawer-wide:hover { color: var(--ink); background: var(--surface-2); }
+.drawer header { padding-right: 88px; }
 .dbody { flex: 1; overflow: auto; padding: 4px 18px 18px; }
 .dbody h4 { margin: 16px 0 8px; font-size: 13px; font-weight: 900; color: var(--muted); } .dbody h4 small { margin-left: 8px; font-weight: 800; color: var(--blue); }
 .code { background: var(--surface-2); border-radius: 14px; padding: 8px 0; margin-bottom: 8px; overflow-x: auto; font-family: var(--mono); font-size: 13px; line-height: 1.55; }
@@ -496,7 +503,7 @@ nav .sync-btn svg { display: block; }
   background: var(--surface); color: var(--blue); border: 2px solid var(--line-strong); border-bottom-width: 4px; box-shadow: var(--shadow); }
 .center-btn:hover { background: var(--surface-2); }
 .center-btn:active { transform: translateY(1px); }
-.drawer ~ .center-btn { right: calc(min(560px, 48%) + 18px); }
+.drawer ~ .center-btn { right: calc(var(--drawer-w, min(560px, 48%)) + 18px); }
 
 /* "Defined here" and "Used by": one inset rounded panel (like the "Uses" groups), not separate full-width strips; connector dots stay invisible */
 .grp.panel { padding: 4px 0; }
@@ -602,7 +609,7 @@ nav button.tab-changes.on { background: var(--blue); border-color: var(--blue-d)
 .dock button:hover { background: var(--surface-2); } .dock button:active { transform: translateY(1px); }
 .dock button.on { background: color-mix(in srgb, var(--blue) 18%, var(--surface)); border-color: var(--blue); }
 .dock img { width: 28px; height: 28px; display: block; pointer-events: none; }
-main:has(.drawer) .dock { right: calc(min(560px, 48%) + 18px); }
+main:has(.drawer) .dock { right: calc(var(--drawer-w, min(560px, 48%)) + 18px); }
 /* panels stop above the icons, so the icons never have to move */
 main:has(.dock) .start { max-height: calc(100% - 18px - 250px); }
 
@@ -631,3 +638,22 @@ main:has(.dock) .start { max-height: calc(100% - 18px - 250px); }
 @keyframes bottle-spark { 50% { transform: scale(1.25) rotate(12deg); opacity: .7; } }
 @media (prefers-reduced-motion: reduce) { .bottle .b-wave, .bottle .b-spark { animation: none; } .bottle .b-liquid { transition: none; } }
 @media (max-width: 1100px) { .bottle { display: none; } }
+
+/* ---- Tree toolbar: pinned folders, back, levels ---- */
+.tree .tbar { position: absolute; top: 12px; left: 14px; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: calc(100% - 260px); cursor: default; }
+.tb-btn, .tb-chip { font: inherit; font-size: var(--fs-small); font-weight: 800; color: var(--ink); background: var(--surface); border: 2px solid var(--line); border-radius: 12px; padding: 3px 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.tb-btn:hover, .tb-chip:hover { border-color: var(--line-strong); }
+.tb-btn.on, .tb-chip.on { border-color: var(--green); }
+.tb-chip.on { cursor: default; }
+.tb-chip button { border: 0; background: transparent; color: var(--muted); font-weight: 900; cursor: pointer; padding: 0; line-height: 1; }
+.tb-chip button:hover { color: var(--ink); }
+.tb-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.tb-levels { display: inline-flex; align-items: center; gap: 4px; }
+.tb-lab { font-size: var(--fs-small); font-weight: 800; color: var(--muted); padding-right: 2px; }
+.tb-levels .tb-btn { padding: 3px 9px; }
+.tb-note { font-weight: 800; color: var(--muted); }
+.tpin text { font-size: 11px; }
+
+.tnode .tgo.on { opacity: 1; }
+
+main:has(.floating-back) .tree .tbar { left: 76px; max-width: calc(100% - 336px); }          /* the app's own Back arrow sits at the top left: the Tree toolbar starts after it */

@@ -6,10 +6,24 @@ import { dirProgress, type Progress } from './progress';
 import { CenterButton } from './CenterButton';
 import { ChangesContext } from './changes';
 import { isTestPath } from '../../src/shared/query.js';
+import { getProject, setProject } from './state';
 
 interface T { node: GNode; kids: T[] }
 export interface Reveal { id: string; nonce: number }
 const FIT_MIN = 0.45;      // never shrink the tree below this to fit it (text stays readable); then we centre on the folder you clicked instead
+const PINROOT = 'dir:__pins';                                    // (not drawn) the one root that holds the pinned folders side by side
+const SYN: GNode = { id: PINROOT, kind: 'dir', name: '' };
+const MAX_PINS = 4;
+const AUTO_COMPACT = 400;                                         // a project with more files than this starts with only its top folders showing
+const LEVELS = [1, 2, 3] as const;
+const depthOf = (id: string) => (id === 'dir:.' ? 0 : id.replace(/^dir:/, '').split('/').length);
+/** Every folder at or below `rootId`, with how many levels below it. */
+function dirsBelow(idx: Index, rootId: string): { id: string; rel: number }[] {
+  const out: { id: string; rel: number }[] = [];
+  const rec = (id: string, rel: number) => { out.push({ id, rel }); for (const c of idx.children.get(id) ?? []) if (idx.byId.get(c)?.kind === 'dir') rec(c, rel + 1); };
+  rec(rootId, 0);
+  return out;
+}
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** Which nodes survive the current filters? Folders survive only if something below them does (when filtering). */
@@ -58,9 +72,19 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
   const chg = useContext(ChangesContext);                          // 🔀 Changes: new / edited files are coloured, folders holding a change get a dot
   const [open, setOpen] = useState<Set<string>>(() => {
     const s = new Set<string>([rootId]);
-    for (const n of idx.g.nodes) if (n.kind === 'dir' && (n.path ?? '').split('/').length <= 1 && n.path) s.add(n.id);
+    const big = idx.g.nodes.filter(n => n.kind === 'file').length > AUTO_COMPACT;          // a big project starts with just its top folders showing
+    if (!big) for (const n of idx.g.nodes) if (n.kind === 'dir' && (n.path ?? '').split('/').length <= 1 && n.path) s.add(n.id);
     return s;
   });
+  // 📌 pinned folders: the tree shows only these, side by side, each as its own root (none pinned: the whole project)
+  const [pins, setPinsState] = useState<string[]>(() => ((getProject('treePins') as string[] | undefined) ?? []).filter(id => idx.byId.get(id)?.kind === 'dir').slice(0, MAX_PINS));
+  const trail = useRef<string[][]>([]);                                              // what the pins were before each change, so ← can go back
+  const [note, setNote] = useState('');
+  const [level, setLevel] = useState<number | 'all'>();
+  const [adding, setAdding] = useState(false);                                          // ＋: the whole project shows for a moment so you can pin more folders
+  const livePins = adding ? [] : pins;
+  const noteTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const say = (m: string) => { setNote(m); clearTimeout(noteTimer.current); noteTimer.current = setTimeout(() => setNote(''), 3500); };
   const [view, setView] = useState({ x: 40, y: 0, k: 1 });
   const [hl, setHl] = useState<string>();
   const drag = useRef<{ x: number; y: number } | null>(null);
@@ -69,15 +93,20 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
   const keep = useMemo(() => keepSet(idx, f), [idx, f]);
   // while a filter is active, expand every surviving folder so matches are visible without clicking around
   const forced = f.hideLangs.length > 0 || f.treeText.trim() !== '';          // a real search: every matching folder opens by itself; hiding tests only prunes
-  const effOpen = useMemo(() => (keep && forced ? new Set([...keep].filter(id => id.startsWith('dir:'))) : open), [keep, forced, open]);
+  const searchDirs = useMemo(() => (keep && forced ? [...keep].filter(id => id.startsWith('dir:')).sort((a, b) => depthOf(a) - depthOf(b) || (a < b ? -1 : 1)) : []), [keep, forced]);
+  const MAX_AUTO_OPEN = 120;
+  const capped = searchDirs.length > MAX_AUTO_OPEN;                  // a broad search in a huge project: open only the first folders by themselves, the rest stay one click away
+  const effOpen = useMemo(() => (keep && forced ? new Set(capped ? [...searchDirs.slice(0, MAX_AUTO_OPEN), ...open] : searchDirs) : open), [keep, forced, open, searchDirs, capped]);
 
   const layout = useMemo(() => {
-    const h = hierarchy(build(idx, rootId, effOpen, keep), d => d.kids);
+    const live = livePins.filter(p => idx.byId.has(p));
+    const h = hierarchy<T>(live.length ? { node: SYN, kids: live.map(p => build(idx, p, effOpen, keep)) } : build(idx, rootId, effOpen, keep), d => d.kids);
     tree<T>().nodeSize([36, 250])(h);
+    if (live.length) h.each(n => { n.y! -= 250; });                                   // (the invisible root took the first column)
     return h;
-  }, [idx, effOpen, keep]);
+  }, [idx, effOpen, keep, livePins]);
 
-  const nodes = layout.descendants();
+  const nodes = layout.descendants().filter(n => n.data.node.id !== PINROOT);
   const seenIds = useRef<Set<string> | null>(null);                       // null on the very first render: nothing animates in then
   const enterIds = useRef<Set<string>>(new Set());                        // nodes that just appeared; they keep their "enter" class (so re-renders, e.g. the refit glide, don't cancel the animation)
   if (seenIds.current !== null) {
@@ -130,10 +159,32 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
     if (!reducedMotion()) { setGlide(true); clearTimeout(glideTimer.current); glideTimer.current = setTimeout(() => setGlide(false), 650); }
     setView({ ...v, k: Math.max(0.55, v.k) });
   };
-  const toggle = (id: string) => { wantFit.current = id; setOpen(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; }); };
+  const commitPins = (next: string[], remember = true) => {
+    if (remember) trail.current.push(pins);
+    setPinsState(next); setProject({ treePins: next }); setLevel(undefined); if (!next.length || !remember || !adding) setAdding(false);
+    setOpen(s => new Set([...s, ...next]));
+    wantFit.current = adding && next.length ? undefined : (next[0] ?? rootId);
+  };
+  const pin = (id: string) => {
+    if (pins.includes(id)) return;
+    const inside = pins.find(p => id.startsWith(`${p}/`));                         // pinning a folder inside a pinned one zooms in on it (← comes back)
+    const rest = pins.filter(p => p !== inside && !p.startsWith(`${id}/`));          // pinning a parent of pinned folders replaces them
+    if (rest.length >= MAX_PINS) { say(`Up to ${MAX_PINS} folders can be pinned. Unpin one first.`); return; }
+    commitPins(inside ? pins.map(p => (p === inside ? id : p)).filter(p => p === id || !p.startsWith(`${id}/`)) : [...rest, id]);
+  };
+  const unpin = (id: string) => commitPins(pins.filter(p => p !== id));
+  const back = () => { const prev = trail.current.pop() ?? []; commitPins(prev, false); };
+  /** Open every folder `n` levels down from the root(s) (or all of them). */
+  const openLevels = (n: number | 'all') => {
+    const roots = livePins.length ? livePins : [rootId];
+    const s = new Set<string>(roots);
+    for (const r of roots) for (const d of dirsBelow(idx, r)) if (n === 'all' || d.rel < n) s.add(d.id);
+    setOpen(s); setLevel(n); wantFit.current = roots[0];
+  };
+  const toggle = (id: string) => { setLevel(undefined); wantFit.current = id; setOpen(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; }); };
 
   // "reveal" from the search box: expand ancestors, highlight, then pan to it once the layout has updated
-  useEffect(() => { if (reveal) { setOpen(s => new Set([...s, ...ancestors(reveal.id)])); setHl(reveal.id); } }, [reveal]);
+  useEffect(() => { if (reveal) { if (pins.length && !pins.some(p => reveal.id === p || reveal.id.startsWith(`${p}/`) || reveal.id.replace(/^file:/, 'dir:').startsWith(`${p}/`))) commitPins([]); setOpen(s => new Set([...s, ...ancestors(reveal.id)])); setHl(reveal.id); } }, [reveal]);
   useEffect(() => {
     if (!reveal || !box.current) return;
     const n = nodes.find(x => x.data.node.id === reveal.id);
@@ -142,6 +193,7 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
     setView(v => ({ k: v.k, x: w * 0.35 - n.y! * v.k, y: h / 2 - 40 + minY * v.k - n.x! * v.k }));
   }, [reveal, layout]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const label = (g: GNode, n: { parent: unknown }) => (livePins.includes(g.id) && n.parent ? (g.path ?? g.name) : g.name);        // a pinned folder shows its whole path
   const shown = nodes.filter(n => n.data.node.kind === 'file').length;
   return (
     <div className="tree" ref={box}
@@ -151,7 +203,7 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
       onPointerUp={() => (drag.current = null)} onPointerCancel={() => (drag.current = null)} onLostPointerCapture={() => (drag.current = null)}>
       <svg width="100%" height="100%">
         <g className={glide ? 'glide' : ''} style={{ transform: `translate(${view.x}px, ${view.y - minY * view.k + 40}px) scale(${view.k})` }}>
-          {layout.links().map(l => (
+          {layout.links().filter(l => l.source.data.node.id !== PINROOT).map(l => (
             <path key={l.target.data.node.id} className={`tlink ${entering(l.target.data.node.id) ? 'enter' : ''}`}
               d={`M${l.source.y},${l.source.x} C${(l.source.y! + l.target.y!) / 2},${l.source.x} ${(l.source.y! + l.target.y!) / 2},${l.target.x} ${l.target.y},${l.target.x}`}
               stroke={colorOf(l.target.data.node)} />
@@ -160,11 +212,11 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
             const g = n.data.node;
             const isDir = g.kind === 'dir';
             const nKids = (idx.children.get(g.id) ?? []).filter(c => !keep || keep.has(c)).length;
-            const isNew = entering(g.id) && n.parent;
+            const isNew = entering(g.id) && n.parent && n.parent.data.node.id !== PINROOT;
             return (
               <g key={g.id} className={`tnode ${hl === g.id ? 'hl' : ''} ${!isDir && explored?.has(g.id) ? 'explored' : ''}`} style={{ transform: `translate(${n.y}px,${n.x}px)` }}
                 onPointerDown={e => e.stopPropagation()}
-                onClick={() => { setHl(undefined); isDir ? !forced && toggle(g.id) : onOpenFile(g.id); }}>
+                onClick={() => { setHl(undefined); isDir ? (!forced || capped) && toggle(g.id) : onOpenFile(g.id); }}>
                 <g className={`tin ${isNew ? 'enter' : ''}`} style={isNew ? { ['--dx' as string]: `${n.parent!.y! - n.y!}px`, ['--dy' as string]: `${n.parent!.x! - n.x!}px` } : undefined}>
                 {isDir && progress && explored && (() => {                   // folder ring: how much of it you've explored
                   const { done, total } = dirProgress(progress, explored, g.id);
@@ -178,13 +230,20 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
                 {chg.on && isDir && chg.folders.has(g.id) && <circle className="chg-dot" r={4} cx={12} cy={-12}><title>something in here changed</title></circle>}
                 {isDir && <text className="glyph" textAnchor="middle" dy="3.5">{effOpen.has(g.id) ? '–' : '+'}</text>}
                 <text x={isDir ? 18 : 14} dy="5" className={isDir ? 'dirname' : 'fname'}>
-                  {g.name}{isDir && !effOpen.has(g.id) && nKids ? ` (${nKids})` : ''}
+                  {label(g, n)}{isDir && !effOpen.has(g.id) && nKids ? ` (${nKids})` : ''}
                 </text>
                 {isDir && onOpenFolder && (                                  // hover a folder: open it (all its files as small boxes) in Relations
-                  <g className="tgo" transform={`translate(${18 + (g.name.length + (!effOpen.has(g.id) && nKids ? String(nKids).length + 3 : 0)) * 7.4 + 18},0)`}
+                  <g className="tgo" transform={`translate(${18 + (label(g, n).length + (!effOpen.has(g.id) && nKids ? String(nKids).length + 3 : 0)) * 7.4 + 18},0)`}
                     onClick={e => { e.stopPropagation(); onOpenFolder(g.id); }}>
                     <title>Open this folder in Relations</title>
                     <circle r={10} /><text textAnchor="middle" dy="4">↗</text>
+                  </g>
+                )}
+                {isDir && g.id !== rootId && (                                // hover a folder: pin it (the tree then shows only pinned folders)
+                  <g className={`tgo tpin ${adding && pins.includes(g.id) ? 'on' : ''}`} transform={`translate(${18 + (label(g, n).length + (!effOpen.has(g.id) && nKids ? String(nKids).length + 3 : 0)) * 7.4 + (onOpenFolder ? 44 : 18)},0)`}
+                    onClick={e => { e.stopPropagation(); pin(g.id); }}>
+                    <title>{pins.includes(g.id) ? 'Pinned' : 'Pin this folder'}</title>
+                    <circle r={10} /><text textAnchor="middle" dy="4">📌</text>
                   </g>
                 )}
                 </g>
@@ -193,7 +252,20 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
           })}
         </g>
       </svg>
-      {keep && forced && <div className="count">{shown} file{shown === 1 ? '' : 's'} match your filters</div>}
+      <div className="tbar" onPointerDown={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}>
+        {pins.length > 0 && <button className="tb-btn" title="Back" aria-label="Back" onClick={back}>←</button>}
+        {pins.length > 0 && <button className="tb-chip" title="The whole project" onClick={() => commitPins([])}>🌳 All</button>}
+        {pins.map(p => <span key={p} className="tb-chip on" title={p.replace(/^dir:/, '')}><span className="tb-name">{p.replace(/^dir:/, '')}</span><button aria-label="Unpin" title="Unpin" onClick={() => unpin(p)}>✕</button></span>)}
+        {pins.length > 0 && !adding && pins.length < MAX_PINS && <button className="tb-btn" title="Pin another folder" aria-label="Add a folder" onClick={() => setAdding(true)}>＋</button>}
+        {adding && <><button className="tb-btn on" title="Show the pinned folders" onClick={() => { setAdding(false); wantFit.current = pins[0]; }}>✓ Done</button><small className="tb-note">Hover a folder and click 📌</small></>}
+        <span className="tb-levels" role="group" aria-label="Levels">
+          <span className="tb-lab">Level</span>
+          {LEVELS.map(n => <button key={n} className={`tb-btn ${level === n ? 'on' : ''}`} title={`Open ${n} level${n === 1 ? '' : 's'}`} onClick={() => openLevels(n)}>{n}</button>)}
+          <button className={`tb-btn ${level === 'all' ? 'on' : ''}`} title="Open everything" onClick={() => openLevels('all')}>All</button>
+        </span>
+        {note && <small className="tb-note" role="status">{note}</small>}
+      </div>
+      {keep && forced && <div className="count">{shown} file{shown === 1 ? '' : 's'} match your filters{capped ? ` · first ${MAX_AUTO_OPEN} folders opened` : ''}</div>}
       <CenterButton onClick={center} />
     </div>
   );

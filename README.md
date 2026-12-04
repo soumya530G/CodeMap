@@ -11,6 +11,14 @@ Everything is worked out by reading the code (no AI, no network, nothing leaves 
 
 You need **Node.js** and npm. It was developed and tested on Node 26; I haven't tried older versions.
 
+**From npm** (the package is called `codemap-ui`; the command it installs is `codemap`):
+
+```bash
+npm install -g codemap-ui
+```
+
+**From source:**
+
 ```bash
 git clone https://github.com/soumya530G/CodeMap.git codemap && cd codemap
 npm install        # also builds the web page and the command

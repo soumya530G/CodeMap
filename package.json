@@ -1,5 +1,5 @@
 {
-  "name": "codemap",
+  "name": "codemap-ui",
   "version": "0.1.0",
   "description": "Deterministic code explorer: folder tree, file-to-file relations and an API map, in your browser. No LLM, no network.",
   "license": "MIT",
@@ -72,5 +72,9 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   }
 }

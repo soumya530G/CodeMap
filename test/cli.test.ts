@@ -9,30 +9,57 @@ import { lastPort, openBrowser, openCommand, rememberPort, runningServer, serveW
 
 const CLI = join(process.cwd(), 'dist/cli.js');
 const running: ChildProcess[] = [];
-before(() => { execSync('npm run build:cli', { stdio: 'ignore' }); });
-after(() => { running.forEach(p => p.kill()); rmSync('test/.tmp-cli', { recursive: true, force: true }); });
+before(() => {
+  execSync('npm run build:cli', { stdio: 'ignore' });
+});
+after(() => {
+  running.forEach((p) => p.kill());
+  rmSync('test/.tmp-cli', { recursive: true, force: true });
+});
 
 /** Run the built CLI; resolves with its output and exit code once it exits. */
 const homes: string[] = [];
-const freshHome = () => { const h = mkdtempSync(join(tmpdir(), 'codemap-home-')); homes.push(h); return h; };   // each run gets its own config folder, so runs never see each other's servers
-after(() => homes.forEach(h => rmSync(h, { recursive: true, force: true })));
-const run = (args: string[], cwd = process.cwd(), home = freshHome()) => new Promise<{ code: number | null; out: string; err: string }>(ok => {
-  const p = spawn(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, CODEMAP_HOME: home, CODEMAP_NO_OPEN: '1' } });
-  let out = '', err = '';
-  p.stdout.on('data', d => (out += d)); p.stderr.on('data', d => (err += d));
-  p.on('close', code => ok({ code, out, err }));
-});
+const freshHome = () => {
+  const h = mkdtempSync(join(tmpdir(), 'codemap-home-'));
+  homes.push(h);
+  return h;
+}; // each run gets its own config folder, so runs never see each other's servers
+after(() => homes.forEach((h) => rmSync(h, { recursive: true, force: true })));
+const run = (args: string[], cwd = process.cwd(), home = freshHome()) =>
+  new Promise<{ code: number | null; out: string; err: string }>((ok) => {
+    const p = spawn(process.execPath, [CLI, ...args], {
+      cwd,
+      env: { ...process.env, CODEMAP_HOME: home, CODEMAP_NO_OPEN: '1' },
+    });
+    let out = '',
+      err = '';
+    p.stdout.on('data', (d) => (out += d));
+    p.stderr.on('data', (d) => (err += d));
+    p.on('close', (code) => ok({ code, out, err }));
+  });
 /** Start the server through the CLI and wait for its URL. */
-const start = (args: string[], cwd = process.cwd(), home = freshHome()) => new Promise<{ url: string; out: () => string }>((ok, fail) => {
-  const p = spawn(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, CODEMAP_HOME: home, CODEMAP_NO_OPEN: '1' } });
-  running.push(p);
-  let out = '';
-  p.stdout.on('data', d => { out += d; const m = /http:\/\/localhost:(\d+)/.exec(out); if (m) ok({ url: m[0], out: () => out }); });
-  p.stderr.on('data', d => (out += d));
-  p.on('close', code => fail(new Error(`exited ${code}: ${out}`)));
-});
+const start = (args: string[], cwd = process.cwd(), home = freshHome()) =>
+  new Promise<{ url: string; out: () => string }>((ok, fail) => {
+    const p = spawn(process.execPath, [CLI, ...args], {
+      cwd,
+      env: { ...process.env, CODEMAP_HOME: home, CODEMAP_NO_OPEN: '1' },
+    });
+    running.push(p);
+    let out = '';
+    p.stdout.on('data', (d) => {
+      out += d;
+      const m = /http:\/\/localhost:(\d+)/.exec(out);
+      if (m) ok({ url: m[0], out: () => out });
+    });
+    p.stderr.on('data', (d) => (out += d));
+    p.on('close', (code) => fail(new Error(`exited ${code}: ${out}`)));
+  });
 const rootOf = async (url: string) => ((await (await fetch(`${url}/graph.json`)).json()) as { root: string }).root;
-const occupy = (port = 0) => new Promise<{ srv: Server; port: number }>(ok => { const srv = createServer(); srv.listen(port, '127.0.0.1', () => ok({ srv, port: (srv.address() as { port: number }).port })); });
+const occupy = (port = 0) =>
+  new Promise<{ srv: Server; port: number }>((ok) => {
+    const srv = createServer();
+    srv.listen(port, '127.0.0.1', () => ok({ srv, port: (srv.address() as { port: number }).port }));
+  });
 
 test('`codemap` with no folder reads the current directory', async () => {
   const { url, out } = await start(['--no-open', '-p', '0'], 'test/fixtures/api');
@@ -48,16 +75,22 @@ test('`codemap <dir>` and `codemap serve <dir>` both work, from any current dire
 
 test('bad input gives a clear message and a non-zero exit', async () => {
   const dir = await run(['/definitely/not/here', '--no-open', '-p', '0']);
-  assert.equal(dir.code, 1); assert.match(dir.err, /not a directory/);
+  assert.equal(dir.code, 1);
+  assert.match(dir.err, /not a directory/);
   const port = await run(['-p', 'abc', '--no-open']);
-  assert.equal(port.code, 1); assert.match(port.err, /not a valid port/);
+  assert.equal(port.code, 1);
+  assert.match(port.err, /not a valid port/);
   const missing = await run(['-p']);
-  assert.equal(missing.code, 1); assert.match(missing.err, /needs a value/);
+  assert.equal(missing.code, 1);
+  assert.match(missing.err, /needs a value/);
 });
 
 test('--help prints the usage and exits 0', async () => {
   const r = await run(['--help']);
-  assert.equal(r.code, 0); assert.match(r.out, /codemap \[OPTIONS\] \[DIR\]/); assert.match(r.out, /--no-open/); assert.doesNotMatch(r.out, /\x1b\[/, 'plain text when not on a terminal');
+  assert.equal(r.code, 0);
+  assert.match(r.out, /codemap \[OPTIONS\] \[DIR\]/);
+  assert.match(r.out, /--no-open/);
+  assert.doesNotMatch(r.out, /\x1b\[/, 'plain text when not on a terminal');
 });
 
 test('`codemap analyze` writes the graph file', async () => {
@@ -71,11 +104,18 @@ test('the default port moves on to the next free one; an explicit busy port is a
   const { srv, port } = await occupy();
   try {
     const s = await serveWithFallback('test/fixtures/api', port, {}, true);
-    try { assert.ok(s.port > port && s.port < port + 20, `got ${s.port}`); } finally { s.server.close(); }
+    try {
+      assert.ok(s.port > port && s.port < port + 20, `got ${s.port}`);
+    } finally {
+      s.server.close();
+    }
     await assert.rejects(serveWithFallback('test/fixtures/api', port, {}, true, 1), /no free port/);
-    const r = await run(['test/fixtures/api', '-p', String(port), '--no-open']);       // explicit: no wandering off to another port
-    assert.equal(r.code, 1); assert.match(r.err, /already in use/);
-  } finally { srv.close(); }
+    const r = await run(['test/fixtures/api', '-p', String(port), '--no-open']); // explicit: no wandering off to another port
+    assert.equal(r.code, 1);
+    assert.match(r.err, /already in use/);
+  } finally {
+    srv.close();
+  }
 });
 
 test('opening the browser: the right command per OS, and it never throws', () => {
@@ -83,10 +123,15 @@ test('opening the browser: the right command per OS, and it never throws', () =>
   assert.deepEqual(openCommand('linux', 'http://localhost:1'), { cmd: 'xdg-open', args: ['http://localhost:1'] });
   assert.equal(openCommand('win32', 'http://localhost:1').cmd, 'cmd');
   const calls: string[] = [];
-  const fake = ((cmd: string) => { calls.push(cmd); return { on() {}, unref() {} }; }) as unknown as typeof spawn;
+  const fake = ((cmd: string) => {
+    calls.push(cmd);
+    return { on() {}, unref() {} };
+  }) as unknown as typeof spawn;
   openBrowser('http://localhost:1', 'linux', fake);
   assert.deepEqual(calls, ['xdg-open']);
-  const boom = (() => { throw new Error('no opener'); }) as unknown as typeof spawn;
+  const boom = (() => {
+    throw new Error('no opener');
+  }) as unknown as typeof spawn;
   assert.doesNotThrow(() => openBrowser('http://localhost:1', 'linux', boom));
 });
 
@@ -105,33 +150,48 @@ test('`codemap blast` lists what depends on a function, by distance, with endpoi
 
 test('`codemap who-uses` and `path`, in words', async () => {
   const w = await ask(['who-uses', 'leaf']);
-  assert.match(w.out, /used in 2 places/); assert.match(w.out, /K\.run\s+c\.py:7/);
+  assert.match(w.out, /used in 2 places/);
+  assert.match(w.out, /K\.run\s+c\.py:7/);
   const p = await ask(['path', 'top', 'leaf']);
-  assert.match(p.out, /reaches leaf .* in 2 steps/); assert.match(p.out, /top uses mid\s+at a\.py:5/);
+  assert.match(p.out, /reaches leaf .* in 2 steps/);
+  assert.match(p.out, /top uses mid\s+at a\.py:5/);
   const none = await ask(['path', 'leaf', 'top']);
-  assert.equal(none.code, 0); assert.match(none.out, /no path from leaf/); assert.match(none.out, /goes the other way/);
-  assert.match((await ask(['who-uses', 'helper'])).err, /matches 2 things/);          // (ambiguity is covered below)
+  assert.equal(none.code, 0);
+  assert.match(none.out, /no path from leaf/);
+  assert.match(none.out, /goes the other way/);
+  assert.match((await ask(['who-uses', 'helper'])).err, /matches 2 things/); // (ambiguity is covered below)
 });
 
 test('--json gives the same answers for scripts and AI agents', async () => {
   const b = JSON.parse((await ask(['blast', 'sym:c.py#leaf', '--json'])).out);
   assert.equal(b.target.name, 'leaf');
-  assert.deepEqual(b.layers.map((l: { name: string }[]) => l.map(x => x.name).sort()), [['K.run', 'mid'], ['top'], ['go_handler']]);
-  assert.deepEqual(b.endpoints.map((e: { name: string }) => e.name), ['GET /go']);
+  assert.deepEqual(
+    b.layers.map((l: { name: string }[]) => l.map((x) => x.name).sort()),
+    [['K.run', 'mid'], ['top'], ['go_handler']],
+  );
+  assert.deepEqual(
+    b.endpoints.map((e: { name: string }) => e.name),
+    ['GET /go'],
+  );
   assert.deepEqual(b.clients, ['client.js']);
   const p = JSON.parse((await ask(['path', 'top', 'leaf', '--json'])).out);
-  assert.equal(p.found, true); assert.equal(p.steps.length, 2);
+  assert.equal(p.found, true);
+  assert.equal(p.steps.length, 2);
   const u = JSON.parse((await ask(['who-uses', 'a.py#helper', '--json'])).out);
   assert.deepEqual(u.users, []);
 });
 
 test('questions: ambiguity exits 2 with the candidates, unknown names exit 1, bad usage exits 1, --depth limits blast', async () => {
   const amb = await ask(['who-uses', 'helper']);
-  assert.equal(amb.code, 2); assert.match(amb.err, /a\.py#helper[\s\S]*b\.py#helper/); assert.match(amb.err, /for example "a\.py#helper"/);
+  assert.equal(amb.code, 2);
+  assert.match(amb.err, /a\.py#helper[\s\S]*b\.py#helper/);
+  assert.match(amb.err, /for example "a\.py#helper"/);
   const ambJson = JSON.parse((await ask(['blast', 'helper', '--json'])).out);
-  assert.equal(ambJson.error, 'ambiguous'); assert.equal(ambJson.candidates.length, 2);
+  assert.equal(ambJson.error, 'ambiguous');
+  assert.equal(ambJson.candidates.length, 2);
   const unknown = await ask(['blast', 'doesNotExist']);
-  assert.equal(unknown.code, 1); assert.match(unknown.err, /nothing matches "doesNotExist"/);
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.err, /nothing matches "doesNotExist"/);
   assert.equal((await ask(['path', 'top'])).code, 1);
   assert.equal((await ask(['blast', 'leaf', '--depth', '0'])).code, 1);
   assert.match((await ask(['blast', 'leaf', '--depth', '1'])).out, /stopped after 1 steps/);
@@ -157,9 +217,12 @@ test('`codemap missing` lists imports that cannot work and exits 3 (like a linte
 test('`codemap context` prints the project map; --write puts it between markers (the rest of the file is untouched, twice is the same as once); --check says if it is stale', async () => {
   const { cpSync, mkdirSync, readFileSync: read, rmSync: rm, writeFileSync: write } = await import('node:fs');
   const dir = 'test/.tmp-cli/context';
-  rm(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true }); cpSync('test/fixtures/calls', dir, { recursive: true });
+  rm(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  cpSync('test/fixtures/calls', dir, { recursive: true });
   const map = await run(['context', '--dir', dir]);
-  assert.equal(map.code, 0); assert.match(map.out, /^## Project map: context/);
+  assert.equal(map.code, 0);
+  assert.match(map.out, /^## Project map: context/);
   const small = await run(['context', '--dir', dir, '--budget', '150']);
   assert.ok(small.out.length < map.out.length, 'a smaller budget is smaller');
   assert.equal((await run(['context', '--dir', dir, '--budget', '5'])).code, 1, 'a silly budget is refused');
@@ -167,39 +230,80 @@ test('`codemap context` prints the project map; --write puts it between markers 
   const w = await run(['context', '--dir', dir, '--write', 'AGENTS.md']);
   assert.match(w.out, /AGENTS\.md: updated the project map/);
   const after = read(`${dir}/AGENTS.md`, 'utf8');
-  assert.ok(after.startsWith('# My notes\n\nKeep tests fast.\n') && after.includes('<!-- codemap:start') && after.includes('<!-- codemap:end -->'));
+  assert.ok(
+    after.startsWith('# My notes\n\nKeep tests fast.\n') &&
+      after.includes('<!-- codemap:start') &&
+      after.includes('<!-- codemap:end -->'),
+  );
   assert.match((await run(['context', '--dir', dir, '--write', 'AGENTS.md'])).out, /already up to date/);
   assert.equal(read(`${dir}/AGENTS.md`, 'utf8'), after, 'no change the second time');
   assert.equal((await run(['context', '--dir', dir, '--check', 'AGENTS.md'])).code, 0);
   write(`${dir}/brand_new.py`, 'def fresh():\n    return 1\n');
   const stale = await run(['context', '--dir', dir, '--check', 'AGENTS.md']);
-  assert.equal(stale.code, 3); assert.match(stale.err, /out of date[\s\S]*codemap context --write AGENTS\.md/);
+  assert.equal(stale.code, 3);
+  assert.match(stale.err, /out of date[\s\S]*codemap context --write AGENTS\.md/);
   await run(['context', '--dir', dir, '--write', 'AGENTS.md']);
   const refreshed = read(`${dir}/AGENTS.md`, 'utf8');
   assert.ok(refreshed.includes('Keep tests fast.'), 'your notes stay');
   assert.match(refreshed, /8 code files/, 'the block follows the code (the new file is counted)');
   assert.equal((await run(['context', '--dir', dir, '--check', 'AGENTS.md'])).code, 0);
-  assert.equal((await run(['context', '--dir', dir, '--check', 'NOPE.md'])).code, 3, 'a file with no map in it counts as stale');
+  assert.equal(
+    (await run(['context', '--dir', dir, '--check', 'NOPE.md'])).code,
+    3,
+    'a file with no map in it counts as stale',
+  );
 });
 
 test('`codemap <link>`: a repository is downloaded safely and every command takes a link as --dir; unsafe links are refused (exit 1) before git is started; `cache` lists, removes and clears', async () => {
   const { execFileSync: exec } = await import('node:child_process');
   const { mkdirSync, rmSync: rm, symlinkSync, writeFileSync: write } = await import('node:fs');
-  const root = resolve('test/.tmp-cli/repo'), home = resolve('test/.tmp-cli/repo-home');
-  rm(root, { recursive: true, force: true }); rm(home, { recursive: true, force: true }); mkdirSync(`${root}/w/api`, { recursive: true });
-  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const root = resolve('test/.tmp-cli/repo'),
+    home = resolve('test/.tmp-cli/repo-home');
+  rm(root, { recursive: true, force: true });
+  rm(home, { recursive: true, force: true });
+  mkdirSync(`${root}/w/api`, { recursive: true });
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 't',
+    GIT_AUTHOR_EMAIL: 't@t',
+    GIT_COMMITTER_NAME: 't',
+    GIT_COMMITTER_EMAIL: 't@t',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
   const git = (cwd: string, ...a: string[]) => exec('git', a, { cwd, env, encoding: 'utf8' });
-  write(`${root}/w/app.py`, 'from api.util import helper, ghost\n\ndef serve():\n    return helper()\n'); write(`${root}/w/api/util.py`, 'def helper():\n    return 1\n');
-  write(`${root}/w/.env`, 'SECRET=1\n'); symlinkSync('/etc/passwd', `${root}/w/leak.py`);
-  git(`${root}/w`, 'init', '-q', '-b', 'main'); git(`${root}/w`, 'add', '-A'); git(`${root}/w`, 'commit', '-q', '-m', 'x'); git(root, 'clone', '-q', '--bare', 'w', 'demo.git');
+  write(`${root}/w/app.py`, 'from api.util import helper, ghost\n\ndef serve():\n    return helper()\n');
+  write(`${root}/w/api/util.py`, 'def helper():\n    return 1\n');
+  write(`${root}/w/.env`, 'SECRET=1\n');
+  symlinkSync('/etc/passwd', `${root}/w/leak.py`);
+  git(`${root}/w`, 'init', '-q', '-b', 'main');
+  git(`${root}/w`, 'add', '-A');
+  git(`${root}/w`, 'commit', '-q', '-m', 'x');
+  git(root, 'clone', '-q', '--bare', 'w', 'demo.git');
   const link = `file://${root}/demo.git`;
-  const runEnv = (args: string[], local: boolean) => new Promise<{ code: number | null; out: string; err: string }>(ok => {
-    const p = spawn(process.execPath, [CLI, ...args], { env: { ...process.env, CODEMAP_HOME: home, CODEMAP_NO_OPEN: '1', ...(local ? { CODEMAP_ALLOW_LOCAL_REPOS: '1' } : {}) } });
-    let out = '', err = ''; p.stdout.on('data', d => (out += d)); p.stderr.on('data', d => (err += d)); p.on('close', code => ok({ code, out, err }));
-  });
+  const runEnv = (args: string[], local: boolean) =>
+    new Promise<{ code: number | null; out: string; err: string }>((ok) => {
+      const p = spawn(process.execPath, [CLI, ...args], {
+        env: {
+          ...process.env,
+          CODEMAP_HOME: home,
+          CODEMAP_NO_OPEN: '1',
+          ...(local ? { CODEMAP_ALLOW_LOCAL_REPOS: '1' } : {}),
+        },
+      });
+      let out = '',
+        err = '';
+      p.stdout.on('data', (d) => (out += d));
+      p.stderr.on('data', (d) => (err += d));
+      p.on('close', (code) => ok({ code, out, err }));
+    });
   const missing = await runEnv(['missing', '--dir', link], true);
   assert.equal(missing.code, 3, missing.err);
-  assert.match(missing.out, /app\.py:1\s+imports ghost from api\.util/); assert.match(missing.err, /downloading with git \(nothing from it is run\)[\s\S]*Done: 2 code files[\s\S]*1 symlinks/);
+  assert.match(missing.out, /app\.py:1\s+imports ghost from api\.util/);
+  assert.match(
+    missing.err,
+    /downloading with git \(nothing from it is run\)[\s\S]*Done: 2 code files[\s\S]*1 symlinks/,
+  );
   const again = await runEnv(['dead', '--dir', link], true);
   assert.match(again.err, /Using the copy fetched a moment ago/, 'a second command reuses the copy');
   const listed = await runEnv(['cache', 'list'], true);
@@ -209,11 +313,22 @@ test('`codemap <link>`: a repository is downloaded safely and every command take
   assert.equal((await runEnv(['cache', 'rm', key], true)).code, 0);
   assert.match((await runEnv(['cache', 'list'], true)).out, /No downloaded repositories/);
   // unsafe links never reach git (no local-files switch here)
-  for (const bad of ['ext::sh -c "touch /tmp/codemap-pwned"', 'file:///etc/passwd', 'http://github.com/o/r', 'git://github.com/o/r', link]) {
+  for (const bad of [
+    'ext::sh -c "touch /tmp/codemap-pwned"',
+    'file:///etc/passwd',
+    'http://github.com/o/r',
+    'git://github.com/o/r',
+    link,
+  ]) {
     const r = await runEnv(['dead', '--dir', bad], false);
-    assert.equal(r.code, 1, bad); assert.match(r.err, /^error: /m); assert.equal(/downloading with git/.test(r.err), false, 'git was not started');
+    assert.equal(r.code, 1, bad);
+    assert.match(r.err, /^error: /m);
+    assert.equal(/downloading with git/.test(r.err), false, 'git was not started');
   }
-  assert.match((await runEnv(['dead', '--dir', 'https://github.com/o/r/pull/9', '--ref', 'main'], false)).err, /already says which version/);
+  assert.match(
+    (await runEnv(['dead', '--dir', 'https://github.com/o/r/pull/9', '--ref', 'main'], false)).err,
+    /already says which version/,
+  );
   assert.equal((await runEnv(['dead', '--dir', 'https://github.com/o/r', '--ref', '-x'], false)).code, 1);
   assert.equal((await runEnv(['dead', '--dir', 'https://github.com/o/r', '--max-size', 'abc'], false)).code, 1);
 });
@@ -222,34 +337,86 @@ test('`codemap diff`: what a change did (text, --json, --markdown), --fail-on-br
   const { execFileSync: exec } = await import('node:child_process');
   const { mkdirSync, mkdtempSync, rmSync: rm, writeFileSync: write } = await import('node:fs');
   const { tmpdir } = await import('node:os');
-  const d = resolve('test/.tmp-cli/diffrepo'), home = resolve('test/.tmp-cli/diff-home');
-  rm(d, { recursive: true, force: true }); rm(home, { recursive: true, force: true }); mkdirSync(d, { recursive: true });
-  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const d = resolve('test/.tmp-cli/diffrepo'),
+    home = resolve('test/.tmp-cli/diff-home');
+  rm(d, { recursive: true, force: true });
+  rm(home, { recursive: true, force: true });
+  mkdirSync(d, { recursive: true });
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 't',
+    GIT_AUTHOR_EMAIL: 't@t',
+    GIT_COMMITTER_NAME: 't',
+    GIT_COMMITTER_EMAIL: 't@t',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
   const git = (...a: string[]) => exec('git', a, { cwd: d, env, encoding: 'utf8' });
-  write(`${d}/main.py`, 'from util import helper, gone\n\n\ndef run():\n    helper()\n    gone()\n'); write(`${d}/util.py`, 'def helper():\n    return 1\n\n\ndef gone():\n    return 2\n');
-  git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-q', '-m', 'base');
-  write(`${d}/util.py`, 'def helper():\n    return 2\n\n\ndef added():\n    return 3\n');                          // helper edited, gone removed (main.py still imports it), added is new
-  const run2 = (args: string[], cwd = process.cwd()) => new Promise<{ code: number | null; out: string; err: string }>(ok => {
-    const p = spawn(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, CODEMAP_HOME: home, CODEMAP_NO_OPEN: '1' } });
-    let out = '', err = ''; p.stdout.on('data', c => (out += c)); p.stderr.on('data', c => (err += c)); p.on('close', code => ok({ code, out, err }));
-  });
+  write(`${d}/main.py`, 'from util import helper, gone\n\n\ndef run():\n    helper()\n    gone()\n');
+  write(`${d}/util.py`, 'def helper():\n    return 1\n\n\ndef gone():\n    return 2\n');
+  git('init', '-q', '-b', 'main');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'base');
+  write(`${d}/util.py`, 'def helper():\n    return 2\n\n\ndef added():\n    return 3\n'); // helper edited, gone removed (main.py still imports it), added is new
+  const run2 = (args: string[], cwd = process.cwd()) =>
+    new Promise<{ code: number | null; out: string; err: string }>((ok) => {
+      const p = spawn(process.execPath, [CLI, ...args], {
+        cwd,
+        env: { ...process.env, CODEMAP_HOME: home, CODEMAP_NO_OPEN: '1' },
+      });
+      let out = '',
+        err = '';
+      p.stdout.on('data', (c) => (out += c));
+      p.stderr.on('data', (c) => (err += c));
+      p.on('close', (code) => ok({ code, out, err }));
+    });
   const text = await run2(['diff', 'HEAD', '--dir', d]);
   assert.equal(text.code, 0, text.err);
-  assert.match(text.out, /^Changes: HEAD → working tree\n1 file changed \(0 new, 0 removed, 1 edited\)[\s\S]*1 broken import or call introduced/);
+  assert.match(
+    text.out,
+    /^Changes: HEAD → working tree\n1 file changed \(0 new, 0 removed, 1 edited\)[\s\S]*1 broken import or call introduced/,
+  );
   assert.match(text.out, /\[!!!\] an import of a name that does not exist\s+main\.py:1/);
-  assert.match(text.out, /Functions and classes edited[\s\S]*helper\s+util\.py:1\s+used by 1/); assert.match(text.out, /Added \(1\):\n\s+added/); assert.match(text.out, /Removed \(1\):\n\s+gone/);
+  assert.match(text.out, /Functions and classes edited[\s\S]*helper\s+util\.py:1\s+used by 1/);
+  assert.match(text.out, /Added \(1\):\n\s+added/);
+  assert.match(text.out, /Removed \(1\):\n\s+gone/);
   const json = JSON.parse((await run2(['diff', 'HEAD', '--json', '--dir', d])).out);
-  assert.equal(json.baseCommit.length, 40); assert.equal(json.broken.introduced.length, 1); assert.deepEqual(json.symbols.changed.map((s: { name: string }) => s.name), ['helper']);
+  assert.equal(json.baseCommit.length, 40);
+  assert.equal(json.broken.introduced.length, 1);
+  assert.deepEqual(
+    json.symbols.changed.map((s: { name: string }) => s.name),
+    ['helper'],
+  );
   const md = await run2(['diff', 'HEAD', '--markdown', '--dir', d]);
-  assert.match(md.out, /^## 🗺️ CodeMap: what this change did[\s\S]*\| Broken by this change \| 1 \|[\s\S]*<details open>/);
-  assert.equal((await run2(['diff', 'HEAD', '--fail-on-broken', '--dir', d])).code, 3, '--fail-on-broken: it broke something');
+  assert.match(
+    md.out,
+    /^## 🗺️ CodeMap: what this change did[\s\S]*\| Broken by this change \| 1 \|[\s\S]*<details open>/,
+  );
+  assert.equal(
+    (await run2(['diff', 'HEAD', '--fail-on-broken', '--dir', d])).code,
+    3,
+    '--fail-on-broken: it broke something',
+  );
   git('checkout', '-q', '--', 'util.py');
-  assert.equal((await run2(['diff', 'HEAD', '--fail-on-broken', '--dir', d])).code, 0, 'nothing changed, nothing broken');
+  assert.equal(
+    (await run2(['diff', 'HEAD', '--fail-on-broken', '--dir', d])).code,
+    0,
+    'nothing changed, nothing broken',
+  );
   assert.match((await run2(['diff', '--dir', d])).out, /No change to the structure of the code\./);
   // it explains itself when it cannot work
-  const plain = mkdtempSync(join(tmpdir(), 'cm-plain-')); write(`${plain}/a.py`, 'x = 1\n');
-  try { const r = await run2(['diff', '--dir', plain]); assert.equal(r.code, 2); assert.match(r.err, /not inside a git repository/); } finally { rm(plain, { recursive: true, force: true }); }
-  const bad = await run2(['diff', 'no-such-branch', '--dir', d]); assert.equal(bad.code, 1); assert.match(bad.err, /does not know "no-such-branch"/);
+  const plain = mkdtempSync(join(tmpdir(), 'cm-plain-'));
+  write(`${plain}/a.py`, 'x = 1\n');
+  try {
+    const r = await run2(['diff', '--dir', plain]);
+    assert.equal(r.code, 2);
+    assert.match(r.err, /not inside a git repository/);
+  } finally {
+    rm(plain, { recursive: true, force: true });
+  }
+  const bad = await run2(['diff', 'no-such-branch', '--dir', d]);
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /does not know "no-such-branch"/);
   assert.equal((await run2(['diff', 'a..b', '--dir', d])).code, 1, 'a range is not a revision here');
   assert.match((await run2(['diff', '--dir', 'https://github.com/o/r'])).err, /local git repository/);
 });
@@ -258,50 +425,98 @@ test('ports: the default takes a free one when busy; a project keeps its port; a
   const home = freshHome();
   const { srv, port: busy } = await occupy();
   try {
-    const any = await serveWithFallback('test/fixtures/api', busy, {}, true, 1, true);           // the OS picks a free port when the wanted one is taken
-    try { assert.notEqual(any.port, busy); assert.ok(any.port > 0); } finally { any.server.close(); }
-  } finally { srv.close(); }
+    const any = await serveWithFallback('test/fixtures/api', busy, {}, true, 1, true); // the OS picks a free port when the wanted one is taken
+    try {
+      assert.notEqual(any.port, busy);
+      assert.ok(any.port > 0);
+    } finally {
+      any.server.close();
+    }
+  } finally {
+    srv.close();
+  }
 
-  const first = await start(['test/fixtures/api'], process.cwd(), home);                         // no -p: the default way
+  const first = await start(['test/fixtures/api'], process.cwd(), home); // no -p: the default way
   assert.equal(await rootOf(first.url), 'api');
   const again = await run(['test/fixtures/api'], process.cwd(), home);
   assert.equal(again.code, 0, again.err);
   assert.match(again.out, /already running[\s\S]*http:\/\/localhost:\d+/);
   assert.ok(again.out.includes(first.url), 'it points at the running one, no second server');
 
-  const other = await start(['test/fixtures/calls'], process.cwd(), home);                       // a different project: its own server, on another port
+  const other = await start(['test/fixtures/calls'], process.cwd(), home); // a different project: its own server, on another port
   assert.notEqual(other.url, first.url);
   assert.equal(await rootOf(other.url), 'calls');
 
   const forced = await run(['test/fixtures/api', '-p', String(Number(new URL(first.url).port))], process.cwd(), home);
   assert.equal(forced.code, 1, 'an explicit busy port is still an error, not a silent reuse');
 
-  const withFlags = await start(['test/fixtures/api', '--ignore', 'zzz-nothing/'], process.cwd(), home);   // different options: not the same reading, so a new server
+  const withFlags = await start(['test/fixtures/api', '--ignore', 'zzz-nothing/'], process.cwd(), home); // different options: not the same reading, so a new server
   assert.notEqual(withFlags.url, first.url);
 });
 
 test('the remembered port and the running-server check never trust a stale or foreign file', async () => {
-  const home = freshHome(); process.env.CODEMAP_HOME = home;
+  const home = freshHome();
+  process.env.CODEMAP_HOME = home;
   try {
     assert.equal(lastPort('/some/project'), undefined);
     rememberPort('/some/project', 4555);
-    assert.equal(lastPort('/some/project'), 4555); assert.equal(lastPort('/other/project'), undefined);
-    assert.equal(await runningServer('/some/project', (async () => { throw new Error('nobody home'); }) as unknown as typeof fetch), undefined, 'nothing answering: not running');
+    assert.equal(lastPort('/some/project'), 4555);
+    assert.equal(lastPort('/other/project'), undefined);
+    assert.equal(
+      await runningServer('/some/project', (async () => {
+        throw new Error('nobody home');
+      }) as unknown as typeof fetch),
+      undefined,
+      'nothing answering: not running',
+    );
     const answers = (id: string) => (async () => ({ json: async () => ({ meta: { id } }) })) as unknown as typeof fetch;
-    assert.equal(await runningServer('/some/project', answers('somebody-else')), undefined, 'something else is on that port now');
+    assert.equal(
+      await runningServer('/some/project', answers('somebody-else')),
+      undefined,
+      'something else is on that port now',
+    );
     const { projectId } = await import('../src/state.js');
     assert.equal(await runningServer('/some/project', answers(projectId('/some/project'))), 'http://localhost:4555');
-  } finally { delete process.env.CODEMAP_HOME; }
+  } finally {
+    delete process.env.CODEMAP_HOME;
+  }
 });
 
 test('help: the overview lists every command, each command has its own help, and every flag the CLI reads is documented', async () => {
   const { commands, helpFor } = await import('../src/help.js');
   const overview = (await run(['--help'])).out;
   for (const c of Object.keys(commands)) assert.ok(overview.includes(c), `the overview lists ${c}`);
-  const all = (await Promise.all(['--help', ...Object.keys(commands)].map(c => helpFor(c === '--help' ? undefined : c, false)))).join('\n');
-  for (const flag of ['--port', '--no-open', '--ignore', '--no-gitignore', '--max-file-kb', '--dir', '--depth', '--budget', '--write', '--check', '--ref', '--subdir', '--max-size', '--head', '--refresh', '--json', '--markdown', '--fail-on-broken', '--out', '-o', '-p']) assert.ok(all.includes(flag), `${flag} is in the help`);
+  const all = (
+    await Promise.all(['--help', ...Object.keys(commands)].map((c) => helpFor(c === '--help' ? undefined : c, false)))
+  ).join('\n');
+  for (const flag of [
+    '--port',
+    '--no-open',
+    '--ignore',
+    '--no-gitignore',
+    '--max-file-kb',
+    '--dir',
+    '--depth',
+    '--budget',
+    '--write',
+    '--check',
+    '--ref',
+    '--subdir',
+    '--max-size',
+    '--head',
+    '--refresh',
+    '--json',
+    '--markdown',
+    '--fail-on-broken',
+    '--out',
+    '-o',
+    '-p',
+  ])
+    assert.ok(all.includes(flag), `${flag} is in the help`);
   const diff = (await run(['diff', '--help'])).out;
-  assert.match(diff, /codemap diff/); assert.match(diff, /--fail-on-broken/); assert.doesNotMatch(diff, /--no-open/, 'a command shows only its own options');
+  assert.match(diff, /codemap diff/);
+  assert.match(diff, /--fail-on-broken/);
+  assert.doesNotMatch(diff, /--no-open/, 'a command shows only its own options');
   assert.match((await run(['blast', '-h'])).out, /--depth/);
 });
 
@@ -309,7 +524,8 @@ test('--flag=value works like --flag value (the help shows that form)', async ()
   const { url } = await start(['test/fixtures/api', '--port=0', '--no-open']);
   assert.equal(await rootOf(url), 'api');
   const r = await run(['analyze', 'test/fixtures/api', '--out=test/.tmp-cli/eq.json']);
-  assert.equal(r.code, 0, r.err); assert.ok(existsSync('test/.tmp-cli/eq.json'));
+  assert.equal(r.code, 0, r.err);
+  assert.ok(existsSync('test/.tmp-cli/eq.json'));
 });
 
 test('the terminal commands keep and reuse the reading cache too (same answer, saved under the config folder, never in the project)', async () => {
@@ -323,13 +539,24 @@ test('the terminal commands keep and reuse the reading cache too (same answer, s
 });
 
 test('a leftover port note from a crashed run is ignored: codemap starts normally and remembers the new port', async () => {
-  const home = freshHome(); process.env.CODEMAP_HOME = home;
+  const home = freshHome();
+  process.env.CODEMAP_HOME = home;
   try {
-    rememberPort(resolve('test/fixtures/api'), 4999);                                    // nothing is listening there
+    rememberPort(resolve('test/fixtures/api'), 4999); // nothing is listening there
     assert.equal(await runningServer(resolve('test/fixtures/api')), undefined, 'nobody answers: not running');
-  } finally { delete process.env.CODEMAP_HOME; }
+  } finally {
+    delete process.env.CODEMAP_HOME;
+  }
   const s = await start(['test/fixtures/api'], process.cwd(), home);
   assert.equal(await rootOf(s.url), 'api');
   process.env.CODEMAP_HOME = home;
-  try { assert.equal(lastPort(resolve('test/fixtures/api')), Number(new URL(s.url).port), 'the note now holds the port really in use'); } finally { delete process.env.CODEMAP_HOME; }
+  try {
+    assert.equal(
+      lastPort(resolve('test/fixtures/api')),
+      Number(new URL(s.url).port),
+      'the note now holds the port really in use',
+    );
+  } finally {
+    delete process.env.CODEMAP_HOME;
+  }
 });

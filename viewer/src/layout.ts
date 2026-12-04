@@ -6,25 +6,40 @@
  *   4. wrapping: a column taller than `maxColHeight` continues in a new lane to its right, so a hub with many children stays a sensible shape.
  * Pure and deterministic: same boxes and arrows in, same positions out.
  */
-export interface LBox { id: string; height: number }
-export interface LEdge { source: string; target: string }
+export interface LBox {
+  id: string;
+  height: number;
+}
+export interface LEdge {
+  source: string;
+  target: string;
+}
 
 export function tidyLayout(
-  boxes: LBox[], edges: LEdge[], opts: { colWidth: number; gapX: number; gapY: number; maxColHeight?: number },
+  boxes: LBox[],
+  edges: LEdge[],
+  opts: { colWidth: number; gapX: number; gapY: number; maxColHeight?: number },
 ): Map<string, { x: number; y: number }> {
-  const ids = boxes.map(b => b.id);
+  const ids = boxes.map((b) => b.id);
   const known = new Set(ids);
-  const height = new Map(boxes.map(b => [b.id, b.height]));
-  const out = new Map<string, string[]>(), parents = new Map<string, string[]>();
-  for (const id of ids) { out.set(id, []); parents.set(id, []); }
+  const height = new Map(boxes.map((b) => [b.id, b.height]));
+  const out = new Map<string, string[]>(),
+    parents = new Map<string, string[]>();
+  for (const id of ids) {
+    out.set(id, []);
+    parents.set(id, []);
+  }
   for (const e of edges) {
     if (e.source === e.target || !known.has(e.source) || !known.has(e.target)) continue;
-    if (!out.get(e.source)!.includes(e.target)) { out.get(e.source)!.push(e.target); parents.get(e.target)!.push(e.source); }
+    if (!out.get(e.source)!.includes(e.target)) {
+      out.get(e.source)!.push(e.target);
+      parents.get(e.target)!.push(e.source);
+    }
   }
 
   // --- break cycles: DFS from boxes nobody points at (then from whatever is left); an edge back to the DFS stack is dropped
-  const dropped = new Set<string>();                           // "a>b"
-  const state = new Map<string, 0 | 1 | 2>();                  // 1 = on stack, 2 = done
+  const dropped = new Set<string>(); // "a>b"
+  const state = new Map<string, 0 | 1 | 2>(); // 1 = on stack, 2 = done
   const dfs = (u: string) => {
     state.set(u, 1);
     for (const v of out.get(u)!) {
@@ -35,14 +50,14 @@ export function tidyLayout(
   };
   for (const id of ids) if (parents.get(id)!.length === 0 && !state.get(id)) dfs(id);
   for (const id of ids) if (!state.get(id)) dfs(id);
-  const par = (id: string) => parents.get(id)!.filter(p => !dropped.has(`${p}>${id}`));
+  const par = (id: string) => parents.get(id)!.filter((p) => !dropped.has(`${p}>${id}`));
 
   // --- columns: longest path from the left, memoised
   const layer = new Map<string, number>();
   const colOf = (id: string): number => {
     const c = layer.get(id);
     if (c !== undefined) return c;
-    layer.set(id, 0);                                          // guard (the graph is acyclic after dropping)
+    layer.set(id, 0); // guard (the graph is acyclic after dropping)
     const ps = par(id);
     const v = ps.length ? 1 + Math.max(...ps.map(colOf)) : 0;
     layer.set(id, v);
@@ -54,22 +69,33 @@ export function tidyLayout(
   const pos = new Map<string, { x: number; y: number }>();
   const columns = new Map<number, string[]>();
   for (const id of ids) (columns.get(layer.get(id)!) ?? columns.set(layer.get(id)!, []).get(layer.get(id)!)!).push(id);
-  const order = new Map(ids.map((id, i) => [id, i]));          // original order breaks ties, keeping results stable
+  const order = new Map(ids.map((id, i) => [id, i])); // original order breaks ties, keeping results stable
   const step = opts.colWidth + opts.gapX;
-  let baseLane = 0;                                             // lanes used by the columns to the left
+  let baseLane = 0; // lanes used by the columns to the left
   for (const col of [...columns.keys()].sort((a, b) => a - b)) {
     const members = columns.get(col)!;
     const want = (id: string) => {
-      const ps = par(id).filter(p => pos.has(p));
-      return ps.length ? ps.reduce((s, p) => s + pos.get(p)!.y + height.get(p)! / 2, 0) / ps.length - height.get(id)! / 2 : undefined;
+      const ps = par(id).filter((p) => pos.has(p));
+      return ps.length
+        ? ps.reduce((s, p) => s + pos.get(p)!.y + height.get(p)! / 2, 0) / ps.length - height.get(id)! / 2
+        : undefined;
     };
     members.sort((a, b) => (want(a) ?? Infinity) - (want(b) ?? Infinity) || order.get(a)! - order.get(b)!);
-    let lane = 0, bottom = -Infinity, laneTop = 0, colTop: number | undefined;
+    let lane = 0,
+      bottom = -Infinity,
+      laneTop = 0,
+      colTop: number | undefined;
     for (const id of members) {
       const h = height.get(id)!;
-      let y = Math.max(want(id) ?? (bottom === -Infinity ? 0 : bottom + opts.gapY), bottom === -Infinity ? -Infinity : bottom + opts.gapY);
-      if (opts.maxColHeight !== undefined && bottom !== -Infinity && y + h - laneTop > opts.maxColHeight) {   // too tall: start a new lane
-        lane++; bottom = -Infinity; y = colTop ?? 0;
+      let y = Math.max(
+        want(id) ?? (bottom === -Infinity ? 0 : bottom + opts.gapY),
+        bottom === -Infinity ? -Infinity : bottom + opts.gapY,
+      );
+      if (opts.maxColHeight !== undefined && bottom !== -Infinity && y + h - laneTop > opts.maxColHeight) {
+        // too tall: start a new lane
+        lane++;
+        bottom = -Infinity;
+        y = colTop ?? 0;
       }
       if (bottom === -Infinity) laneTop = y;
       colTop ??= y;
@@ -79,7 +105,7 @@ export function tidyLayout(
     baseLane += lane + 1;
   }
   // shift so the whole thing starts at y = 0
-  const top = Math.min(...[...pos.values()].map(p => p.y));
+  const top = Math.min(...[...pos.values()].map((p) => p.y));
   if (isFinite(top)) for (const p of pos.values()) p.y -= top;
   return pos;
 }

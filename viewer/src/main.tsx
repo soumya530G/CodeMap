@@ -5,4 +5,8 @@ import './styles.css';
 import { App } from './App';
 import { ErrorBoundary } from './ErrorBoundary';
 
-createRoot(document.getElementById('root')!).render(<ErrorBoundary><App /></ErrorBoundary>);
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>,
+);

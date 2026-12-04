@@ -9,12 +9,15 @@ import type { RawImport } from '../types.js';
  * counted. `isNonRef` lets a language skip identifiers that are clearly not references (obj.attr, kwarg names).
  */
 export function collectUsage(
-  root: SyntaxNode, imports: RawImport[], importRanges: [number, number][],
-  idTypes: string[], isNonRef: (id: SyntaxNode) => boolean = () => false,
+  root: SyntaxNode,
+  imports: RawImport[],
+  importRanges: [number, number][],
+  idTypes: string[],
+  isNonRef: (id: SyntaxNode) => boolean = () => false,
 ): void {
   const wanted = new Map<string, { imp: RawImport; name: string }[]>();
   for (const imp of imports) {
-    if (!imp.locals?.length || imp.locals.length !== imp.names.length) continue;   // names[i] <-> locals[i]
+    if (!imp.locals?.length || imp.locals.length !== imp.names.length) continue; // names[i] <-> locals[i]
     imp.names.forEach((name, i) => {
       const local = imp.locals![i];
       if (local) (wanted.get(local) ?? wanted.set(local, []).get(local)!).push({ imp, name });
@@ -44,8 +47,12 @@ export function collectUsage(
  * Name match, like collectUsage: `isDecl` skips the definition itself, `isNonRef` skips obj.attr and keyword-argument names.
  */
 export function collectSelfRefs(
-  root: SyntaxNode, own: Set<string>, importRanges: [number, number][], idTypes: string[],
-  isNonRef: (id: SyntaxNode) => boolean, isDecl: (id: SyntaxNode) => boolean,
+  root: SyntaxNode,
+  own: Set<string>,
+  importRanges: [number, number][],
+  idTypes: string[],
+  isNonRef: (id: SyntaxNode) => boolean,
+  isDecl: (id: SyntaxNode) => boolean,
 ): Record<string, number[]> | undefined {
   if (!own.size) return;
   const lines = new Map<string, Set<number>>();

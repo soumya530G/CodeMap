@@ -6,6 +6,5 @@ import gitImg from './icons-img/git.png';
 const EMOJI: Record<string, string> = { blast: '💥', dead: '🪦', missing: '🕳️', path: '🛤️', error: '🚨' };
 const IMG: Record<string, string> = { ai: aiImg, diff: diffImg, git: gitImg };
 
-export const CmdIcon = ({ word }: { word: string }) => IMG[word]
-  ? <img className="cmd-img" src={IMG[word]} alt="" />
-  : <>{EMOJI[word] ?? '⌨'}</>;
+export const CmdIcon = ({ word }: { word: string }) =>
+  IMG[word] ? <img className="cmd-img" src={IMG[word]} alt="" /> : <>{EMOJI[word] ?? '⌨'}</>;

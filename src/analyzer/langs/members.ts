@@ -11,7 +11,7 @@ export class InstanceCollector {
   result(): RawInstance[] {
     const out: RawInstance[] = [];
     for (const [v, keys] of this.seen) {
-      if (keys.size !== 1) continue;                                    // same name, different types in one file: skip
+      if (keys.size !== 1) continue; // same name, different types in one file: skip
       const [pkg, cls] = [...keys][0].split('\u0000');
       out.push({ v, cls, pkg: pkg || undefined });
     }
@@ -21,7 +21,12 @@ export class InstanceCollector {
 
 /** `ident.member` for every ident we care about. `nodeTypes` / field names differ per language. */
 export function collectMembers(
-  root: SyntaxNode, idents: Set<string>, nodeType: string, objField: string, memberField: string, objType = 'identifier',
+  root: SyntaxNode,
+  idents: Set<string>,
+  nodeType: string,
+  objField: string,
+  memberField: string,
+  objType = 'identifier',
 ): RawMember[] {
   if (!idents.size) return [];
   const out: RawMember[] = [];

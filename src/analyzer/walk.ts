@@ -4,18 +4,44 @@ import { join, extname } from 'node:path';
 import type { Lang } from './types.js';
 
 export const IGNORE_DIRS = new Set([
-  '.git', 'node_modules', 'dist', 'build', 'out', '__pycache__', '.venv', 'venv', 'env',
-  'vendor', '.next', '.nuxt', '.cache', '.pytest_cache', '.mypy_cache', 'target', 'coverage', '.idea', '.vscode',
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  'out',
+  '__pycache__',
+  '.venv',
+  'venv',
+  'env',
+  'vendor',
+  '.next',
+  '.nuxt',
+  '.cache',
+  '.pytest_cache',
+  '.mypy_cache',
+  'target',
+  'coverage',
+  '.idea',
+  '.vscode',
 ]);
 
 const EXT_LANG: Record<string, Lang> = {
-  '.py': 'python', '.go': 'go',
-  '.js': 'javascript', '.jsx': 'javascript', '.mjs': 'javascript', '.cjs': 'javascript',
-  '.ts': 'typescript', '.mts': 'typescript', '.cts': 'typescript', '.tsx': 'tsx',
-  '.html': 'html', '.htm': 'html', '.css': 'css',
+  '.py': 'python',
+  '.go': 'go',
+  '.js': 'javascript',
+  '.jsx': 'javascript',
+  '.mjs': 'javascript',
+  '.cjs': 'javascript',
+  '.ts': 'typescript',
+  '.mts': 'typescript',
+  '.cts': 'typescript',
+  '.tsx': 'tsx',
+  '.html': 'html',
+  '.htm': 'html',
+  '.css': 'css',
 };
 
-const langMemo = new Map<string, Lang | undefined>();                     // asked millions of times for the same few thousand paths
+const langMemo = new Map<string, Lang | undefined>(); // asked millions of times for the same few thousand paths
 export function langOf(path: string): Lang | undefined {
   if (langMemo.has(path)) return langMemo.get(path);
   const l = path.endsWith('.d.ts') ? undefined : EXT_LANG[extname(path).toLowerCase()];
@@ -25,12 +51,13 @@ export function langOf(path: string): Lang | undefined {
 }
 
 export interface WalkOptions {
-  extraIgnore?: string[];        // directory names to skip anywhere (legacy)
-  patterns?: string[];           // gitignore-style patterns from config / CLI, relative to the project root
-  respectGitignore?: boolean;    // default true: honour .gitignore files (root and nested)
+  extraIgnore?: string[]; // directory names to skip anywhere (legacy)
+  patterns?: string[]; // gitignore-style patterns from config / CLI, relative to the project root
+  respectGitignore?: boolean; // default true: honour .gitignore files (root and nested)
 }
 export interface WalkResult {
-  dirs: string[]; files: string[];                   // repo-relative, posix, sorted
+  dirs: string[];
+  files: string[]; // repo-relative, posix, sorted
   skipped: { gitignore: number; patterns: number }; // how many entries were excluded, for transparency
 }
 
@@ -47,7 +74,11 @@ export function walk(root: string, opts: WalkOptions = {}): WalkResult {
   // stack of .gitignore files from the root down to the directory being walked
   const rec = (abs: string, rel: string, stack: { base: string; ig: Ignore }[]) => {
     if (useGit && existsSync(join(abs, '.gitignore'))) {
-      try { stack = [...stack, { base: rel, ig: asIg(readFileSync(join(abs, '.gitignore'), 'utf8').split(/\r?\n/)) }]; } catch { /* unreadable .gitignore: ignore it */ }
+      try {
+        stack = [...stack, { base: rel, ig: asIg(readFileSync(join(abs, '.gitignore'), 'utf8').split(/\r?\n/)) }];
+      } catch {
+        /* unreadable .gitignore: ignore it */
+      }
     }
     const gitIgnored = (entryRel: string, isDir: boolean) =>
       stack.some(({ base, ig }) => {
@@ -60,10 +91,18 @@ export function walk(root: string, opts: WalkOptions = {}): WalkResult {
       const isDir = ent.isDirectory();
       if (!isDir && !ent.isFile()) continue;
       if (isDir && ignoreNames.has(ent.name)) continue;
-      if (userIg?.ignores(isDir ? entryRel + '/' : entryRel)) { skipped.patterns++; continue; }
-      if (ent.name !== '.gitignore' && gitIgnored(entryRel, isDir)) { skipped.gitignore++; continue; }
-      if (isDir) { dirs.push(entryRel); rec(join(abs, ent.name), entryRel, stack); }
-      else files.push(entryRel);
+      if (userIg?.ignores(isDir ? entryRel + '/' : entryRel)) {
+        skipped.patterns++;
+        continue;
+      }
+      if (ent.name !== '.gitignore' && gitIgnored(entryRel, isDir)) {
+        skipped.gitignore++;
+        continue;
+      }
+      if (isDir) {
+        dirs.push(entryRel);
+        rec(join(abs, ent.name), entryRel, stack);
+      } else files.push(entryRel);
     }
   };
   rec(root, '', []);

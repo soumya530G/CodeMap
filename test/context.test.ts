@@ -23,7 +23,8 @@ test('the map is deterministic and has no dates, so regenerating changes nothing
 
 test('the budget is respected: a smaller budget gives a smaller map, the header and where to begin always stay', async () => {
   const g = await analyze('src');
-  const big = buildContext(g, 1500), small = buildContext(g, 300);
+  const big = buildContext(g, 1500),
+    small = buildContext(g, 300);
   assert.ok(estimateTokens(small.text) <= 300, `small is ${small.tokens} tokens`);
   assert.ok(small.tokens < big.tokens && small.level > big.level);
   assert.match(small.text, /## Project map[\s\S]*Where to begin|## Project map/);
@@ -33,7 +34,11 @@ test('the budget is respected: a smaller budget gives a smaller map, the header 
 test('tests are not part of the map (their files and routes are counted apart), and a big folder is split into its sub-folders', async () => {
   const c = buildContext(await analyze('.'), 1500);
   assert.match(c.text, /plus \d+ test files/);
-  assert.equal(/test\/fixtures\/[^ ]*\.(py|go|js)`: /.test(c.text.split('### Tests')[0].split('### API endpoints')[1] ?? ''), false, 'no fixture routes in the endpoint list');
+  assert.equal(
+    /test\/fixtures\/[^ ]*\.(py|go|js)`: /.test(c.text.split('### Tests')[0].split('### API endpoints')[1] ?? ''),
+    false,
+    'no fixture routes in the endpoint list',
+  );
   assert.match(c.text, /`src\/analyzer\/`: \d+ files/);
   assert.match(c.text, /`src\/shared\/`: \d+ files/);
   assert.match(c.text, /Uses: `src\/analyzer`/);

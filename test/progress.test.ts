@@ -9,8 +9,13 @@ const load = async () => buildProgress(index(await analyze('test/fixtures/overvi
 
 test('progress: only code files count, and every folder above a file counts it', async () => {
   const p = await load();
-  assert.equal(p.total, 7);                                                   // md is not code
-  assert.deepEqual(p.filesUnder.get('dir:js')!.sort(), ['file:js/app.js', 'file:js/other.js', 'file:js/third.js', 'file:js/util.js']);
+  assert.equal(p.total, 7); // md is not code
+  assert.deepEqual(p.filesUnder.get('dir:js')!.sort(), [
+    'file:js/app.js',
+    'file:js/other.js',
+    'file:js/third.js',
+    'file:js/util.js',
+  ]);
   assert.equal(p.filesUnder.get('dir:.')!.length, 7);
   assert.equal(p.filesUnder.get('dir:cmd')!.length, 1);
   assert.equal(p.filesUnder.get('dir:cmd/tool')!.length, 1);
@@ -29,11 +34,15 @@ test('progress: done/total per folder; opening a non-code file or an unknown id 
 test('progress: a folder is celebrated once, when its last file is opened, and single-file folders never are', async () => {
   const p = await load();
   const js = ['file:js/app.js', 'file:js/other.js', 'file:js/third.js'];
-  assert.deepEqual(newlyCompleted(p, new Set(js), new Set()), []);                       // 3 of 4
+  assert.deepEqual(newlyCompleted(p, new Set(js), new Set()), []); // 3 of 4
   const all = new Set([...js, 'file:js/util.js']);
   assert.deepEqual(newlyCompleted(p, all, new Set()), ['dir:js']);
   assert.deepEqual(newlyCompleted(p, all, new Set(['dir:js'])), [], 'already celebrated');
-  assert.deepEqual(newlyCompleted(p, new Set(['file:svc/main.py', 'file:cmd/tool/main.go']), new Set()), [], 'svc and cmd/tool hold one file each');
+  assert.deepEqual(
+    newlyCompleted(p, new Set(['file:svc/main.py', 'file:cmd/tool/main.go']), new Set()),
+    [],
+    'svc and cmd/tool hold one file each',
+  );
 });
 
 test('progress: finishing everything celebrates the folders deepest first, then the project', async () => {

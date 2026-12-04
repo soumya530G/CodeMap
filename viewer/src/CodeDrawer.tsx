@@ -6,62 +6,125 @@ import { buildItems, search } from './search';
 /** What to show: a symbol (or a whole file), and optionally the place that uses it. */
 export interface CodeInfo {
   fileId: string;
-  symbolId?: string;          // sym:path#Name  (omit for a whole file)
-  callerId?: string;          // the file that uses it ...
-  callLines?: number[];       // ... and the lines where it does
-  failLine?: number;          // an error trace failed on this line: show it marked (and, for module-level code, start around it)
-  package?: string;           // a package/library: nothing of it lives in the project, so only where `fileId` (the user) uses it is shown
+  symbolId?: string; // sym:path#Name  (omit for a whole file)
+  callerId?: string; // the file that uses it ...
+  callLines?: number[]; // ... and the lines where it does
+  failLine?: number; // an error trace failed on this line: show it marked (and, for module-level code, start around it)
+  package?: string; // a package/library: nothing of it lives in the project, so only where `fileId` (the user) uses it is shown
 }
 
-interface Source { path: string; abs: string; total: number; from: number; to: number; truncated: boolean; lines: string[] }
+interface Source {
+  path: string;
+  abs: string;
+  total: number;
+  from: number;
+  to: number;
+  truncated: boolean;
+  lines: string[];
+}
 
 /** Fetch a slice of a file from the server. Re-runs when the arguments change; errors become a friendly message. */
 function useSource(path: string | undefined, from: number, to: number, all = false) {
-  const [state, setState] = useState<{ data?: Source; error?: string; tooBig?: { sizeKB: number; limitKB: number; abs: string } }>({});
+  const [state, setState] = useState<{
+    data?: Source;
+    error?: string;
+    tooBig?: { sizeKB: number; limitKB: number; abs: string };
+  }>({});
   useEffect(() => {
     if (!path) return;
     let cancelled = false;
     setState({});
     fetch(`/source?path=${encodeURIComponent(path)}${all ? '&all=1' : `&from=${from}&to=${to}`}`)
-      .then(async r => { const j = await r.json().catch(() => ({})); if (r.status === 413 && j.tooBig) return { tooBig: { sizeKB: j.sizeKB, limitKB: j.limitKB, abs: j.abs } }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); return { data: j as Source }; })
-      .then(s => { if (!cancelled) setState(s); })
-      .catch(e => { if (!cancelled) setState({ error: String(e.message ?? e) }); });
-    return () => { cancelled = true; };
+      .then(async (r) => {
+        const j = await r.json().catch(() => ({}));
+        if (r.status === 413 && j.tooBig) return { tooBig: { sizeKB: j.sizeKB, limitKB: j.limitKB, abs: j.abs } };
+        if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
+        return { data: j as Source };
+      })
+      .then((s) => {
+        if (!cancelled) setState(s);
+      })
+      .catch((e) => {
+        if (!cancelled) setState({ error: String(e.message ?? e) });
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [path, from, to, all]);
   return state;
 }
 
-const MAX_SHOWN = 400;   // the server's window limit
+const MAX_SHOWN = 400; // the server's window limit
 
-const ROW = 20;               // px per line in the long-file view (fixed, so we know which lines are on screen)
-const VIRTUAL_FROM = 500;     // files longer than this draw only the lines you can see
+const ROW = 20; // px per line in the long-file view (fixed, so we know which lines are on screen)
+const VIRTUAL_FROM = 500; // files longer than this draw only the lines you can see
 
 /** Highlighted lines with a line-number gutter. `mark` lines get a tint; `focus` lines (the call) a stronger one. A long file draws only what is on screen. */
-function Code({ src, lang, mark, focus, scrollTo }: { src: Source; lang?: string; mark?: [number, number]; focus?: number[]; scrollTo?: number }) {
+function Code({
+  src,
+  lang,
+  mark,
+  focus,
+  scrollTo,
+}: {
+  src: Source;
+  lang?: string;
+  mark?: [number, number];
+  focus?: number[];
+  scrollTo?: number;
+}) {
   const html = useMemo(() => highlightLines(src.lines, lang), [src, lang]);
-  const cls = (n: number) => (focus?.includes(n) ? 'ln focus' : mark && n >= mark[0] && n <= mark[1] ? 'ln mark' : 'ln');
+  const cls = (n: number) =>
+    focus?.includes(n) ? 'ln focus' : mark && n >= mark[0] && n <= mark[1] ? 'ln mark' : 'ln';
   const box = useRef<HTMLDivElement>(null);
-  const [top, setTop] = useState(0), [height, setHeight] = useState(600);
+  const [top, setTop] = useState(0),
+    [height, setHeight] = useState(600);
   const virtual = html.length > VIRTUAL_FROM;
-  useLayoutEffect(() => {                                           // a long file opens at the line you asked about
+  useLayoutEffect(() => {
+    // a long file opens at the line you asked about
     const el = box.current;
     if (!el) return;
     setHeight(el.clientHeight);
     if (scrollTo) el.scrollTop = Math.max(0, (scrollTo - src.from - 3) * ROW);
     setTop(el.scrollTop);
   }, [virtual, src, scrollTo]);
-  if (!virtual) return (
-    <div className="code" role="region" aria-label="source code">
-      {html.map((h, i) => { const n = src.from + i; return <div key={n} className={cls(n)}><span className="no">{n}</span><span className="src" dangerouslySetInnerHTML={{ __html: h || ' ' }} /></div>; })}
-    </div>
-  );
-  const first = Math.max(0, Math.floor(top / ROW) - 30), last = Math.min(html.length, Math.ceil((top + height) / ROW) + 30);
+  if (!virtual)
+    return (
+      <div className="code" role="region" aria-label="source code">
+        {html.map((h, i) => {
+          const n = src.from + i;
+          return (
+            <div key={n} className={cls(n)}>
+              <span className="no">{n}</span>
+              <span className="src" dangerouslySetInnerHTML={{ __html: h || ' ' }} />
+            </div>
+          );
+        })}
+      </div>
+    );
+  const first = Math.max(0, Math.floor(top / ROW) - 30),
+    last = Math.min(html.length, Math.ceil((top + height) / ROW) + 30);
   return (
-    <div className="code virtual" role="region" aria-label="source code" ref={box} onScroll={e => setTop(e.currentTarget.scrollTop)}>
+    <div
+      className="code virtual"
+      role="region"
+      aria-label="source code"
+      ref={box}
+      onScroll={(e) => setTop(e.currentTarget.scrollTop)}
+    >
       <div style={{ height: html.length * ROW, position: 'relative', minWidth: 'max-content' }}>
         {html.slice(first, last).map((h, i) => {
           const n = src.from + first + i;
-          return <div key={n} className={cls(n)} style={{ position: 'absolute', top: (first + i) * ROW, left: 0, right: 0, height: ROW }}><span className="no">{n}</span><span className="src" dangerouslySetInnerHTML={{ __html: h || ' ' }} /></div>;
+          return (
+            <div
+              key={n}
+              className={cls(n)}
+              style={{ position: 'absolute', top: (first + i) * ROW, left: 0, right: 0, height: ROW }}
+            >
+              <span className="no">{n}</span>
+              <span className="src" dangerouslySetInnerHTML={{ __html: h || ' ' }} />
+            </div>
+          );
         })}
       </div>
     </div>
@@ -71,79 +134,153 @@ function Code({ src, lang, mark, focus, scrollTo }: { src: Source; lang?: string
 const mb = (kb: number) => (kb < 1024 ? `${kb} KB` : `${(kb / 1024).toFixed(kb >= 10240 ? 0 : 1)} MB`);
 /** A file over the limit is not shown on the web page: say so plainly, with the way out. */
 const TooBig = ({ size }: { size: { sizeKB: number; limitKB: number; abs: string } }) => (
-  <div className="code-problem">📏 This file is {mb(size.sizeKB)}, too big to show here (files up to {mb(size.limitKB)} are shown in full).<br />
-    <a className="chip-link" href={`vscode://file/${size.abs}`}>Open it in your editor</a>
-    <small> To show bigger files, start CodeMap with <code>--max-file-kb {Math.ceil(size.sizeKB / 100) * 100}</code> (it also decides which files CodeMap reads).</small></div>
+  <div className="code-problem">
+    📏 This file is {mb(size.sizeKB)}, too big to show here (files up to {mb(size.limitKB)} are shown in full).
+    <br />
+    <a className="chip-link" href={`vscode://file/${size.abs}`}>
+      Open it in your editor
+    </a>
+    <small>
+      {' '}
+      To show bigger files, start CodeMap with <code>--max-file-kb {Math.ceil(size.sizeKB / 100) * 100}</code> (it also
+      decides which files CodeMap reads).
+    </small>
+  </div>
 );
 
 const Problem = ({ msg }: { msg: string }) => (
-  <div className="code-problem">😕 Couldn't read this file<br /><small>{msg}. If you've moved or renamed it, press the Sync latest code button.</small></div>
+  <div className="code-problem">
+    😕 Couldn't read this file
+    <br />
+    <small>{msg}. If you've moved or renamed it, press the Sync latest code button.</small>
+  </div>
 );
 
 /** "Path to…": pick the other end of the path (a function or a file) from a short search. */
 function PathPicker({ idx, onPick, onCancel }: { idx: Index; onPick: (id: string) => void; onCancel: () => void }) {
-  const items = useMemo(() => buildItems(idx.g).filter(i => i.kind === 'symbol' || i.kind === 'file'), [idx]);
+  const items = useMemo(() => buildItems(idx.g).filter((i) => i.kind === 'symbol' || i.kind === 'file'), [idx]);
   const [q, setQ] = useState('');
   const hits = useMemo(() => search(items, q, 8), [items, q]);
   return (
     <div className="picker">
-      <input autoFocus value={q} placeholder="Path to which function or file?" onChange={e => setQ(e.target.value)}
-        onKeyDown={e => { if (e.key === 'Enter' && hits[0]) onPick(hits[0].id); else if (e.key === 'Escape') { e.stopPropagation(); onCancel(); } }} />
+      <input
+        autoFocus
+        value={q}
+        placeholder="Path to which function or file?"
+        onChange={(e) => setQ(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && hits[0]) onPick(hits[0].id);
+          else if (e.key === 'Escape') {
+            e.stopPropagation();
+            onCancel();
+          }
+        }}
+      />
       {q.trim() && (
         <div className="picker-hits">
           {hits.length === 0 && <div className="none">Nothing matches “{q}”.</div>}
-          {hits.map(h => <div key={h.id} className="phit" onMouseDown={() => onPick(h.id)}><b>{h.label}</b><small>{h.sub}</small></div>)}
+          {hits.map((h) => (
+            <div key={h.id} className="phit" onMouseDown={() => onPick(h.id)}>
+              <b>{h.label}</b>
+              <small>{h.sub}</small>
+            </div>
+          ))}
         </div>
       )}
     </div>
   );
 }
 
-export function CodeDrawer({ idx, info, onClose, onBlast, onPath }: { idx: Index; info: CodeInfo; onClose: () => void; onBlast?: (id: string) => void; onPath?: (from: string, to: string) => void }) {
+export function CodeDrawer({
+  idx,
+  info,
+  onClose,
+  onBlast,
+  onPath,
+}: {
+  idx: Index;
+  info: CodeInfo;
+  onClose: () => void;
+  onBlast?: (id: string) => void;
+  onPath?: (from: string, to: string) => void;
+}) {
   const [picking, setPicking] = useState(false);
   // the panel's width: drag its left edge, or ⤢ for a wide one (remembered in this browser; double-click the edge to put it back)
-  const MIN_W = 360, MAX_FRAC = 0.8;
+  const MIN_W = 360,
+    MAX_FRAC = 0.8;
   /** The width that shows the longest line without scrolling sideways (never more than 80% of the window). */
   const fit = () => {
-    const a = aside.current, cap = Math.round(window.innerWidth * MAX_FRAC);
+    const a = aside.current,
+      cap = Math.round(window.innerWidth * MAX_FRAC);
     if (!a) return cap;
-    const chrome = a.offsetWidth - Math.min(...[...a.querySelectorAll<HTMLElement>('.code')].map(c => c.clientWidth), a.offsetWidth);     // what is not code: padding, the scrollbar
-    const need = Math.max(0, ...[...a.querySelectorAll<HTMLElement>('.code')].map(c => c.scrollWidth)) + chrome + 12;
-    return need > a.offsetWidth + 4 ? Math.min(need, cap) : cap;                                                                       // everything already fits: just give it more room
+    const chrome =
+      a.offsetWidth -
+      Math.min(...[...a.querySelectorAll<HTMLElement>('.code')].map((c) => c.clientWidth), a.offsetWidth); // what is not code: padding, the scrollbar
+    const need = Math.max(0, ...[...a.querySelectorAll<HTMLElement>('.code')].map((c) => c.scrollWidth)) + chrome + 12;
+    return need > a.offsetWidth + 4 ? Math.min(need, cap) : cap; // everything already fits: just give it more room
   };
-  const [w, setW] = useState<number | undefined>(() => { try { const v = Number(localStorage.getItem('codemap.drawerW')); return v >= MIN_W ? v : undefined; } catch { return undefined; } });
+  const [w, setW] = useState<number | undefined>(() => {
+    try {
+      const v = Number(localStorage.getItem('codemap.drawerW'));
+      return v >= MIN_W ? v : undefined;
+    } catch {
+      return undefined;
+    }
+  });
   const aside = useRef<HTMLElement>(null);
   const setWidth = (v: number | undefined) => {
     const next = v === undefined ? undefined : Math.round(Math.min(Math.max(v, MIN_W), window.innerWidth * 0.85));
     setW(next);
-    try { next === undefined ? localStorage.removeItem('codemap.drawerW') : localStorage.setItem('codemap.drawerW', String(next)); } catch { /* not remembered */ }
+    try {
+      next === undefined
+        ? localStorage.removeItem('codemap.drawerW')
+        : localStorage.setItem('codemap.drawerW', String(next));
+    } catch {
+      /* not remembered */
+    }
   };
   useEffect(() => {
     const root = document.documentElement.style;
-    if (w) root.setProperty('--drawer-w', `${Math.min(w, window.innerWidth * 0.85)}px`); else root.removeProperty('--drawer-w');
-    return () => { root.removeProperty('--drawer-w'); };
+    if (w) root.setProperty('--drawer-w', `${Math.min(w, window.innerWidth * 0.85)}px`);
+    else root.removeProperty('--drawer-w');
+    return () => {
+      root.removeProperty('--drawer-w');
+    };
   }, [w]);
   const grip = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
-    const x0 = e.clientX, w0 = aside.current?.offsetWidth ?? 560, el = e.currentTarget;
+    const x0 = e.clientX,
+      w0 = aside.current?.offsetWidth ?? 560,
+      el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
     const move = (m: PointerEvent) => setWidth(w0 + (x0 - m.clientX));
-    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); };
-    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
   };
   const isWide = !!w;
-  const subject = info.symbolId ?? info.fileId;                              // what the two questions are about
+  const subject = info.symbolId ?? info.fileId; // what the two questions are about
   const file = idx.byId.get(info.fileId)!;
   const sym = info.symbolId ? idx.byId.get(info.symbolId) : undefined;
   const caller = info.callerId ? idx.byId.get(info.callerId) : undefined;
   const [whole, setWhole] = useState(false);
 
   useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape' && !/^(INPUT|TEXTAREA)$/.test((e.target as HTMLElement)?.tagName)) onClose(); };
+    const h = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !/^(INPUT|TEXTAREA)$/.test((e.target as HTMLElement)?.tagName)) onClose();
+    };
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
   }, [onClose]);
-  useEffect(() => { setWhole(false); setPicking(false); }, [info.fileId, info.symbolId, info.failLine]);
+  useEffect(() => {
+    setWhole(false);
+    setPicking(false);
+  }, [info.fileId, info.symbolId, info.failLine]);
 
   // what it does: the definition's own lines; "the whole file" (and a file opened with </>) is read in full and drawn lazily
   const start = sym?.line ?? (info.failLine ? Math.max(1, info.failLine - 12) : 1);
@@ -156,50 +293,151 @@ export function CodeDrawer({ idx, info, onClose, onBlast, onPath }: { idx: Index
   const cutOff = !entire && sym?.endLine !== undefined && sym.endLine - start + 1 > MAX_SHOWN;
 
   // where it's called: a few lines around up to three of the places that use it
-  const sites = (info.callLines ?? []).filter(l => l > 0).slice(0, pkg ? 4 : 3);
+  const sites = (info.callLines ?? []).filter((l) => l > 0).slice(0, pkg ? 4 : 3);
   const callLinesKey = sites.join(',');
 
-  const title = pkg ? `📦 ${pkg}` : sym?.name ?? file.name;
+  const title = pkg ? `📦 ${pkg}` : (sym?.name ?? file.name);
   const where = pkg ? `used in ${file.name}` : sym ? `${file.name} · lines ${start}–${end}` : `${file.name}`;
   const openInEditor = def.data ? `vscode://file/${def.data.abs}:${start}` : undefined;
 
   return (
     <aside className="drawer" aria-label="Code" ref={aside}>
-      <div className="drawer-grip" role="separator" aria-orientation="vertical" aria-label="Drag to resize the code panel" title="Drag to resize · double-click to reset" tabIndex={0}
-        onPointerDown={grip} onDoubleClick={() => setWidth(undefined)}
-        onKeyDown={e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); setWidth((aside.current?.offsetWidth ?? 560) + (e.key === 'ArrowLeft' ? 40 : -40)); } }} />
+      <div
+        className="drawer-grip"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Drag to resize the code panel"
+        title="Drag to resize · double-click to reset"
+        tabIndex={0}
+        onPointerDown={grip}
+        onDoubleClick={() => setWidth(undefined)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+            e.preventDefault();
+            setWidth((aside.current?.offsetWidth ?? 560) + (e.key === 'ArrowLeft' ? 40 : -40));
+          }
+        }}
+      />
       <header>
-        <div className="dt"><span className="dot" style={{ background: colorOf(file) }} /><b>{title}</b>{pkg ? <span className="kind">package</span> : sym?.symKind && <span className="kind">{sym.symKind}</span>}</div>
-        <button className="drawer-wide" onClick={() => setWidth(isWide ? undefined : fit())} title={isWide ? 'Back to the usual width' : 'Fit the width to the code'} aria-label={isWide ? 'Narrow the code panel' : 'Fit the code panel to the code'}>{isWide ? '⤡' : '⤢'}</button>
-        <button className="start-x" onClick={onClose} title="Close (Esc)">✕</button>
-        <div className="dw" title={file.path}>{where}</div>
+        <div className="dt">
+          <span className="dot" style={{ background: colorOf(file) }} />
+          <b>{title}</b>
+          {pkg ? <span className="kind">package</span> : sym?.symKind && <span className="kind">{sym.symKind}</span>}
+        </div>
+        <button
+          className="drawer-wide"
+          onClick={() => setWidth(isWide ? undefined : fit())}
+          title={isWide ? 'Back to the usual width' : 'Fit the width to the code'}
+          aria-label={isWide ? 'Narrow the code panel' : 'Fit the code panel to the code'}
+        >
+          {isWide ? '⤡' : '⤢'}
+        </button>
+        <button className="start-x" onClick={onClose} title="Close (Esc)">
+          ✕
+        </button>
+        <div className="dw" title={file.path}>
+          {where}
+        </div>
       </header>
 
       {!pkg && (onBlast || onPath) && (
         <div className="dactions">
-          {onBlast && <button className="chip-link" onClick={() => onBlast(subject)} title="Everything that depends on this, step by step">💥 What breaks if I change this?</button>}
-          {onPath && <button className="chip-link" onClick={() => setPicking(p => !p)} title="The shortest chain of uses from this to another function or file">🧭 Path to…</button>}
-          {picking && onPath && <PathPicker idx={idx} onCancel={() => setPicking(false)} onPick={to => { setPicking(false); onPath(subject, to); }} />}
+          {onBlast && (
+            <button
+              className="chip-link"
+              onClick={() => onBlast(subject)}
+              title="Everything that depends on this, step by step"
+            >
+              💥 What breaks if I change this?
+            </button>
+          )}
+          {onPath && (
+            <button
+              className="chip-link"
+              onClick={() => setPicking((p) => !p)}
+              title="The shortest chain of uses from this to another function or file"
+            >
+              🧭 Path to…
+            </button>
+          )}
+          {picking && onPath && (
+            <PathPicker
+              idx={idx}
+              onCancel={() => setPicking(false)}
+              onPick={(to) => {
+                setPicking(false);
+                onPath(subject, to);
+              }}
+            />
+          )}
         </div>
       )}
       <div className="dbody">
-        {caller && sites.length > 0 && <>
-          <h4>{pkg ? "Where it's used" : "Where it's called"} <small>{caller.name}</small></h4>
-          {sites.map(l => <CallSite key={`${callLinesKey}:${l}`} path={caller.path} line={l} lang={caller.lang} />)}
-        </>}
-        {pkg && sites.length === 0 && <div className="code-note">I couldn't pin this to exact lines. Open {file.name} and look for “{pkg}”.</div>}
+        {caller && sites.length > 0 && (
+          <>
+            <h4>
+              {pkg ? "Where it's used" : "Where it's called"} <small>{caller.name}</small>
+            </h4>
+            {sites.map((l) => (
+              <CallSite key={`${callLinesKey}:${l}`} path={caller.path} line={l} lang={caller.lang} />
+            ))}
+          </>
+        )}
+        {pkg && sites.length === 0 && (
+          <div className="code-note">
+            I couldn't pin this to exact lines. Open {file.name} and look for “{pkg}”.
+          </div>
+        )}
 
-        {!pkg && <>
-        <h4>{info.failLine ? '🧯 It failed here' : sym ? 'What it does' : 'The file'}<small>{file.name}{info.failLine ? ` · line ${info.failLine}` : entire && def.data ? ` · the whole file, ${def.data.total.toLocaleString('en-US')} lines` : ''}</small></h4>
-        {def.tooBig ? <TooBig size={def.tooBig} /> : def.error ? <Problem msg={def.error} /> : !def.data ? <div className="code-loading">Loading…</div>
-          : <Code src={def.data} lang={file.lang} mark={whole && sym ? [start, end] : undefined} focus={info.failLine ? [info.failLine] : undefined} scrollTo={entire ? (sym?.line ?? info.failLine) : undefined} />}
-        {cutOff && <div className="code-note">This one is {end - start + 1} lines long, so I'm showing the first {MAX_SHOWN}. Open it in your editor to read the rest.</div>}
-        </>}
+        {!pkg && (
+          <>
+            <h4>
+              {info.failLine ? '🧯 It failed here' : sym ? 'What it does' : 'The file'}
+              <small>
+                {file.name}
+                {info.failLine
+                  ? ` · line ${info.failLine}`
+                  : entire && def.data
+                    ? ` · the whole file, ${def.data.total.toLocaleString('en-US')} lines`
+                    : ''}
+              </small>
+            </h4>
+            {def.tooBig ? (
+              <TooBig size={def.tooBig} />
+            ) : def.error ? (
+              <Problem msg={def.error} />
+            ) : !def.data ? (
+              <div className="code-loading">Loading…</div>
+            ) : (
+              <Code
+                src={def.data}
+                lang={file.lang}
+                mark={whole && sym ? [start, end] : undefined}
+                focus={info.failLine ? [info.failLine] : undefined}
+                scrollTo={entire ? (sym?.line ?? info.failLine) : undefined}
+              />
+            )}
+            {cutOff && (
+              <div className="code-note">
+                This one is {end - start + 1} lines long, so I'm showing the first {MAX_SHOWN}. Open it in your editor
+                to read the rest.
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       <footer>
-        {openInEditor && <a className="chip-link" href={openInEditor} title="Open this spot in VS Code">Open in editor</a>}
-        {sym && <button className="chip-link" onClick={() => setWhole(w => !w)}>{whole ? 'Just this one' : 'Show the whole file'}</button>}
+        {openInEditor && (
+          <a className="chip-link" href={openInEditor} title="Open this spot in VS Code">
+            Open in editor
+          </a>
+        )}
+        {sym && (
+          <button className="chip-link" onClick={() => setWhole((w) => !w)}>
+            {whole ? 'Just this one' : 'Show the whole file'}
+          </button>
+        )}
       </footer>
     </aside>
   );

@@ -23,26 +23,44 @@ export function sanitizeCanvas(c: unknown): SavedCanvas | string {
   if (!plain(c) || c.v !== 1) return 'canvas must be an object with v: 1';
   if (!plain(c.focus) || !str(c.focus.id)) return 'canvas.focus needs an id';
   if (c.page !== 'map' && c.page !== 'files') return 'canvas.page must be "map" or "files"';
-  if (!plain(c.trail) || !Array.isArray(c.trail.stops) || c.trail.stops.length > 40 || !num(c.trail.index)) return 'canvas.trail is malformed';
-  const stops = (c.trail.stops as unknown[]).map(s => (plain(s) && str(s.id) ? { id: s.id, ...(str(s.sym) ? { sym: s.sym } : {}) } : undefined));
-  if (stops.some(s => !s)) return 'canvas.trail.stops are malformed';
+  if (!plain(c.trail) || !Array.isArray(c.trail.stops) || c.trail.stops.length > 40 || !num(c.trail.index))
+    return 'canvas.trail is malformed';
+  const stops = (c.trail.stops as unknown[]).map((s) =>
+    plain(s) && str(s.id) ? { id: s.id, ...(str(s.sym) ? { sym: s.sym } : {}) } : undefined,
+  );
+  if (stops.some((s) => !s)) return 'canvas.trail.stops are malformed';
   if (!Array.isArray(c.files) || c.files.length > 500) return 'canvas.files must be a list of at most 500';
-  const files = (c.files as unknown[]).map(f => (plain(f) && str(f.id) && num(f.x) && num(f.y) ? { id: f.id, x: Math.round(f.x), y: Math.round(f.y) } : undefined));
-  if (files.some(f => !f)) return 'canvas.files are malformed';
+  const files = (c.files as unknown[]).map((f) =>
+    plain(f) && str(f.id) && num(f.x) && num(f.y) ? { id: f.id, x: Math.round(f.x), y: Math.round(f.y) } : undefined,
+  );
+  if (files.some((f) => !f)) return 'canvas.files are malformed';
   if (!Array.isArray(c.links) || c.links.length > 3000) return 'canvas.links must be a list of at most 3000';
-  const links = (c.links as unknown[]).map(l => (plain(l) && str(l.id) && str(l.s) && str(l.sh) && str(l.t) && str(l.th) ? { id: l.id, s: l.s, sh: l.sh, t: l.t, th: l.th, ...(l.d ? { d: 1 as const } : {}) } : undefined));
-  if (links.some(l => !l)) return 'canvas.links are malformed';
+  const links = (c.links as unknown[]).map((l) =>
+    plain(l) && str(l.id) && str(l.s) && str(l.sh) && str(l.t) && str(l.th)
+      ? { id: l.id, s: l.s, sh: l.sh, t: l.t, th: l.th, ...(l.d ? { d: 1 as const } : {}) }
+      : undefined,
+  );
+  if (links.some((l) => !l)) return 'canvas.links are malformed';
   const out: SavedCanvas = {
-    v: 1, focus: { id: c.focus.id, ...(str(c.focus.sym) ? { sym: c.focus.sym } : {}) }, page: c.page,
+    v: 1,
+    focus: { id: c.focus.id, ...(str(c.focus.sym) ? { sym: c.focus.sym } : {}) },
+    page: c.page,
     trail: { stops: stops as { id: string; sym?: string }[], index: Math.max(0, Math.round(c.trail.index)) },
-    files: files as SavedCanvas['files'], links: links as SavedCanvas['links'],
+    files: files as SavedCanvas['files'],
+    links: links as SavedCanvas['links'],
   };
   if (c.folders !== undefined) {
     const f = c.folders;
-    if (!plain(f) || !str(f.root) || !Array.isArray(f.open) || f.open.length > 500) return 'canvas.folders is malformed';
+    if (!plain(f) || !str(f.root) || !Array.isArray(f.open) || f.open.length > 500)
+      return 'canvas.folders is malformed';
     const open: [string, string[] | null][] = [];
     for (const o of f.open as unknown[]) {
-      if (!Array.isArray(o) || !str(o[0]) || !(o[1] === null || (Array.isArray(o[1]) && o[1].length <= 400 && o[1].every(str)))) return 'canvas.folders.open is malformed';
+      if (
+        !Array.isArray(o) ||
+        !str(o[0]) ||
+        !(o[1] === null || (Array.isArray(o[1]) && o[1].length <= 400 && o[1].every(str)))
+      )
+        return 'canvas.folders.open is malformed';
       open.push([o[0], o[1] as string[] | null]);
     }
     out.folders = { root: f.root, open };

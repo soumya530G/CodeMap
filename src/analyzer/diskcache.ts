@@ -26,17 +26,27 @@ export function readerStamp(): string {
   const h = createHash('sha1').update(`format ${FORMAT}`);
   for (const dir of [here, join(here, 'langs'), join(here, '..', 'shared')]) {
     try {
-      for (const f of readdirSync(dir).filter(x => /\.(ts|js)$/.test(x) && !x.endsWith('.d.ts')).sort()) {
-        const s = statSync(join(dir, f)); h.update(`${f}:${s.size}:${Math.round(s.mtimeMs)};`);
+      for (const f of readdirSync(dir)
+        .filter((x) => /\.(ts|js)$/.test(x) && !x.endsWith('.d.ts'))
+        .sort()) {
+        const s = statSync(join(dir, f));
+        h.update(`${f}:${s.size}:${Math.round(s.mtimeMs)};`);
       }
-    } catch { /* a missing folder just means a different stamp */ }
+    } catch {
+      /* a missing folder just means a different stamp */
+    }
   }
-  try { h.update(readFileSync(join(here, '..', '..', 'package.json'), 'utf8')); } catch { /* ignore */ }
-  return stampCache = h.digest('hex').slice(0, 16);
+  try {
+    h.update(readFileSync(join(here, '..', '..', 'package.json'), 'utf8'));
+  } catch {
+    /* ignore */
+  }
+  return (stampCache = h.digest('hex').slice(0, 16));
 }
 
 /** Off when asked to, and under the test runner unless a test names its own CODEMAP_HOME (so tests never write into your real config folder). */
-const disabled = (): boolean => !!process.env.CODEMAP_NO_DISK_CACHE || (!!process.env.NODE_TEST_CONTEXT && !process.env.CODEMAP_HOME);
+const disabled = (): boolean =>
+  !!process.env.CODEMAP_NO_DISK_CACHE || (!!process.env.NODE_TEST_CONTEXT && !process.env.CODEMAP_HOME);
 
 export const cacheFile = (project: string): string =>
   join(configHome(), 'parse', createHash('sha1').update(resolve(project)).digest('hex').slice(0, 16) + '.json.gz');
@@ -49,11 +59,15 @@ export function loadParseCache(project: string): Map<string, CachedFile> {
     const p = cacheFile(project);
     if (!existsSync(p)) return out;
     const j = JSON.parse(gunzipSync(readFileSync(p)).toString('utf8'));
-    if (j?.stamp !== readerStamp() || j.project !== resolve(project) || typeof j.files !== 'object' || j.files === null) return out;
+    if (j?.stamp !== readerStamp() || j.project !== resolve(project) || typeof j.files !== 'object' || j.files === null)
+      return out;
     for (const [f, e] of Object.entries(j.files as Record<string, CachedFile>)) {
-      if (e && typeof e.size === 'number' && typeof e.mtimeMs === 'number' && typeof e.maxBytes === 'number') out.set(f, e);
+      if (e && typeof e.size === 'number' && typeof e.mtimeMs === 'number' && typeof e.maxBytes === 'number')
+        out.set(f, e);
     }
-  } catch { out.clear(); }
+  } catch {
+    out.clear();
+  }
   return out;
 }
 
@@ -66,10 +80,14 @@ export async function saveParseCache(project: string, cache: Map<string, CachedF
   const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
   try {
     mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
-    const body = await gzipAsync(JSON.stringify({ stamp: readerStamp(), project: resolve(project), files: Object.fromEntries(cache) }));
+    const body = await gzipAsync(
+      JSON.stringify({ stamp: readerStamp(), project: resolve(project), files: Object.fromEntries(cache) }),
+    );
     await writeFile(tmp, body, { mode: 0o600 });
     await rename(tmp, p);
-  } catch { await unlink(tmp).catch(() => {}); }
+  } catch {
+    await unlink(tmp).catch(() => {});
+  }
 }
 
 /** analyze() with the on-disk cache: reads what was saved, re-reads only changed files, and saves again when something new was read. */
@@ -77,6 +95,7 @@ export async function analyzeCached(project: string, opts: Options = {}): Promis
   const cache = opts.cache ?? loadParseCache(project);
   const before = new Map(cache);
   const g = await analyze(project, { ...opts, cache });
-  if (cache.size !== before.size || [...cache].some(([k, v]) => before.get(k) !== v)) await saveParseCache(project, cache);
+  if (cache.size !== before.size || [...cache].some(([k, v]) => before.get(k) !== v))
+    await saveParseCache(project, cache);
   return g;
 }

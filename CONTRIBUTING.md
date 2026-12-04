@@ -17,6 +17,7 @@ npm install
 | ----------------- | ------------------------------------------ |
 | `npm run dev`     | Run the server and viewer with live reload |
 | `npm test`        | Run the test suite                         |
+| `npm run format`  | Format with Prettier (CI checks it)        |
 | `npm run build`   | Build the viewer and the `codemap` command |
 | `npm run analyze` | Run the analyser from source               |
 
@@ -24,7 +25,7 @@ npm install
 
 - Keep each PR focused on one change.
 - Add or update tests; tests should assert on what is actually produced (file contents, output), not only that something ran.
-- Run `npm test` and `npm run build` before opening the PR.
+- Run `npm run format`, `npm test` and `npm run build` before opening the PR.
 - Never commit absolute paths from your machine, personal data, or real project code as fixtures. Use the generic fixtures under `test/fixtures`.
 - Ideas that are not planned yet live in `docs/future_improvements.md`.
 

@@ -4,7 +4,7 @@ import { analyze } from '../src/analyzer/analyze.js';
 import { buildItems, search } from '../viewer/src/search.js';
 
 const items = async () => buildItems(await analyze('test/fixtures/api'));
-const ids = (hs: { id: string }[]) => hs.map(h => h.id);
+const ids = (hs: { id: string }[]) => hs.map((h) => h.id);
 
 test('search: exact name beats prefix beats substring', async () => {
   const hits = search(await items(), 'getUser');
@@ -42,8 +42,21 @@ test('search: an exact folder/file path outranks things inside it', async () => 
 });
 
 test('search: fuzzy matching ignores very long names (noise in big projects)', () => {
-  const mk = (label: string) => ({ id: label, kind: 'symbol' as const, label, sub: 'x.go', key: `${label} x.go`.toLowerCase(), nameLower: label.toLowerCase() });
+  const mk = (label: string) => ({
+    id: label,
+    kind: 'symbol' as const,
+    label,
+    sub: 'x.go',
+    key: `${label} x.go`.toLowerCase(),
+    nameLower: label.toLowerCase(),
+  });
   const hits = search([mk('ServeHTTP'), mk('TestPDFServiceCheck_NotSetUpWarnsTheOperatorAboutTHeProxy')], 'servehttp');
-  assert.deepEqual(hits.map(h => h.id), ['ServeHTTP']);
-  assert.deepEqual(search([mk('create_item')], 'crtitm').map(h => h.id), ['create_item']);   // short fuzzy still works
+  assert.deepEqual(
+    hits.map((h) => h.id),
+    ['ServeHTTP'],
+  );
+  assert.deepEqual(
+    search([mk('create_item')], 'crtitm').map((h) => h.id),
+    ['create_item'],
+  ); // short fuzzy still works
 });

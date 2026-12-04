@@ -1,11 +1,27 @@
 /** Small drawn icons for toolbar buttons: they take the button's colour, so they match in light and dark mode (emoji and text arrows can't). */
-const base = { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true } as const;
+const base = {
+  width: 17,
+  height: 17,
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 3,
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round',
+  'aria-hidden': true,
+} as const;
 
 export const BackIcon = () => (
-  <svg {...base}><path d="M20 12H5" /><path d="m11 18-6-6 6-6" /></svg>
+  <svg {...base}>
+    <path d="M20 12H5" />
+    <path d="m11 18-6-6 6-6" />
+  </svg>
 );
 export const UndoIcon = () => (
-  <svg {...base}><path d="M9 14 4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 0 12h-3" /></svg>
+  <svg {...base}>
+    <path d="M9 14 4 9l5-5" />
+    <path d="M4 9h10a6 6 0 0 1 0 12h-3" />
+  </svg>
 );
 /** The classic sync icon: two solid arrows chasing each other round a circle (the Material Design "sync" glyph, Apache-2.0). */
 export const SyncIcon = () => (
@@ -15,5 +31,8 @@ export const SyncIcon = () => (
 );
 /** A compass: "bring my blocks back to the middle". */
 export const CenterIcon = () => (
-  <svg {...base} width="22" height="22" strokeWidth={2.2}><circle cx="12" cy="12" r="9.5" /><path d="m15.8 8.2-2.2 5.4-5.4 2.2 2.2-5.4z" fill="currentColor" /></svg>
+  <svg {...base} width="22" height="22" strokeWidth={2.2}>
+    <circle cx="12" cy="12" r="9.5" />
+    <path d="m15.8 8.2-2.2 5.4-5.4 2.2 2.2-5.4z" fill="currentColor" />
+  </svg>
 );

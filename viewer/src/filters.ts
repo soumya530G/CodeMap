@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import { getProject, setProject } from './state';
+import { getProject, setProject } from './state.js';
 
 export interface Filters {
   v?: number; // version of the saved filters (so a changed default can be carried over)

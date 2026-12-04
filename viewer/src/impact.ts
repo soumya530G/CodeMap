@@ -1,6 +1,6 @@
 import type { Blast, Confidence, PathResult, QueryIndex } from '../../src/shared/query.js';
 import type { TraceFrame } from '../../src/shared/trace.js';
-import { isTestFile } from './data';
+import { isTestFile } from './data.js';
 
 /**
  * The Impact page: the answers to "what breaks if I change X" and "how does A reach B", laid out as small boxes in columns.

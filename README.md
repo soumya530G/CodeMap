@@ -59,7 +59,7 @@ Add this to your project's `.vscode/tasks.json`, then run it from **Terminal →
 ## What you get
 
 **Tree.** Your folders and files, colour-coded by type. Click a folder to open it, a file to see what it connects to. Small rings show how much of each
-folder you have explored, and finishing a folder gets a little celebration.
+folder you have explored, and finishing a folder gets a little celebration. Zoom with the mouse wheel or the **+ / −** buttons (bottom left); the compass brings everything back into view. Clicking the **CodeMap** name or logo, or the 🏠 button, takes you home (the Tree with the Start card).
 
 **Relations.** Each file is a box that lists, in the order they appear in the file, the things it uses from other files, with a small tag for what kind of
 thing each one is (`func`, `struct`, `class`, `const`...). Click a row to open the file that defines it; an arrow shows the link and the box you are on gets a yellow halo.

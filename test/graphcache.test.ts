@@ -118,3 +118,23 @@ test('the reading cache is kept on disk: a restart reuses it, an edit is still n
     } finally { rmSync(other, { recursive: true, force: true }); }
   } finally { delete process.env.CODEMAP_HOME; rmSync(HOME, { recursive: true, force: true }); }
 });
+
+test('what counts as a change: codemap.config.json and real files rebuild the graph; a file .gitignore hides does not', async () => {
+  rmSync(DIR, { recursive: true, force: true }); mkdirSync(DIR, { recursive: true }); cpSync('test/fixtures/calls', DIR, { recursive: true });
+  writeFileSync(`${DIR}/.gitignore`, 'secret_*.py\n');
+  const { server, port } = await serve(DIR, 0, {}, true); servers.push(server);
+  const base = `http://127.0.0.1:${port}`;
+  process.env.CODEMAP_FRESH_MS = '0';
+  const how = async () => (await fetch(`${base}/graph.json`)).headers.get('x-codemap-graph');
+  try {
+    await how();
+    assert.equal(await how(), 'reused');
+    writeFileSync(`${DIR}/secret_notes.py`, 'def hidden():\n    return 1\n');
+    assert.equal(await how(), 'reused', 'a file the .gitignore hides is not part of the graph, so it is not a change');
+    writeFileSync(`${DIR}/codemap.config.json`, JSON.stringify({ ignore: ['c.py'] }));
+    assert.equal(await how(), 'rebuilt', 'changing the project config counts');
+    const names = await (await fetch(`${base}/graph.json`)).json() as { nodes: { name: string }[] };
+    assert.equal(names.nodes.some(n => n.name === 'c.py'), false, 'and the new setting is applied');
+    assert.equal(await how(), 'reused');
+  } finally { delete process.env.CODEMAP_FRESH_MS; }
+});

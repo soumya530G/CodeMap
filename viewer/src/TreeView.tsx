@@ -159,6 +159,17 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
     if (!reducedMotion()) { setGlide(true); clearTimeout(glideTimer.current); glideTimer.current = setTimeout(() => setGlide(false), 650); }
     setView({ ...v, k: Math.max(0.55, v.k) });
   };
+  /** The + / − buttons: zoom about the middle of the view (the wheel zooms the same amount, 10% a notch; a click is a bit bigger). */
+  const zoomBy = (r: number) => {
+    if (!box.current) return;
+    const { clientWidth: W, clientHeight: H } = box.current;
+    setGlide(false);
+    setView(v => {
+      const k = Math.min(2.5, Math.max(0.3, v.k * r)), f = k / v.k;
+      const ty = v.y - minY * v.k + 40;                                  // where the drawing really sits vertically
+      return { k, x: W / 2 - (W / 2 - v.x) * f, y: (H / 2 - (H / 2 - ty) * f) - 40 + minY * k };
+    });
+  };
   const commitPins = (next: string[], remember = true) => {
     if (remember) trail.current.push(pins);
     setPinsState(next); setProject({ treePins: next }); setLevel(undefined); if (!next.length || !remember || !adding) setAdding(false);
@@ -266,6 +277,10 @@ export function TreeView({ idx, onOpenFile, onOpenFolder, reveal, explored, prog
         {note && <small className="tb-note" role="status">{note}</small>}
       </div>
       {keep && forced && <div className="count">{shown} file{shown === 1 ? '' : 's'} match your filters{capped ? ` · first ${MAX_AUTO_OPEN} folders opened` : ''}</div>}
+      <div className="tzoom" onPointerDown={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}>
+        <button title="Zoom in" aria-label="Zoom in" onClick={() => zoomBy(1.25)}>+</button>
+        <button title="Zoom out" aria-label="Zoom out" onClick={() => zoomBy(0.8)}>−</button>
+      </div>
       <CenterButton onClick={center} />
     </div>
   );

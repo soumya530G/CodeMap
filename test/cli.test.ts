@@ -321,3 +321,15 @@ test('the terminal commands keep and reuse the reading cache too (same answer, s
   assert.equal(b.out, a.out, 'the same answer from the saved readings');
   assert.equal(existsSync('test/fixtures/api/.codemap'), false);
 });
+
+test('a leftover port note from a crashed run is ignored: codemap starts normally and remembers the new port', async () => {
+  const home = freshHome(); process.env.CODEMAP_HOME = home;
+  try {
+    rememberPort(resolve('test/fixtures/api'), 4999);                                    // nothing is listening there
+    assert.equal(await runningServer(resolve('test/fixtures/api')), undefined, 'nobody answers: not running');
+  } finally { delete process.env.CODEMAP_HOME; }
+  const s = await start(['test/fixtures/api'], process.cwd(), home);
+  assert.equal(await rootOf(s.url), 'api');
+  process.env.CODEMAP_HOME = home;
+  try { assert.equal(lastPort(resolve('test/fixtures/api')), Number(new URL(s.url).port), 'the note now holds the port really in use'); } finally { delete process.env.CODEMAP_HOME; }
+});

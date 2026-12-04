@@ -2304,3 +2304,131 @@ test('The bottle next to the progress bar is empty at the start, fills as files 
   assert.ok(Number(level) < 24 && Number(level) > 4, `partly filled (surface at ${level})`);
   assert.equal(await b.eval(`!!document.querySelector('.prog .bottle.full')`), false);
 });
+
+test('Tree has + and − zoom buttons (like Relations): they zoom in steps, stay about the middle, stop at the limits, and clear the other controls', { skip }, async () => {
+  await fresh(`${ov}/?tab=tree&start=0`, `document.querySelector('.tnode')`);
+  const scale = () => b.eval<number>(`(() => { const t = document.querySelector('.tree svg > g').style.transform; return Number(/scale\\(([\\d.]+)\\)/.exec(t)[1]); })()`);
+  const mid = () => b.eval<number>(`(() => { const box = document.querySelector('.tree').getBoundingClientRect(); const g = document.querySelector('.tree svg > g').getBoundingClientRect(); return (g.left + g.right) / 2 - (box.left + box.right) / 2; })()`);
+  const k0 = await scale();
+  await b.click('.tzoom button[aria-label="Zoom in"]'); await new Promise(r => setTimeout(r, 150));
+  const k1 = await scale(); assert.ok(k1 > k0 * 1.2 && k1 < k0 * 1.3, `zoomed in a step (${k0} → ${k1})`);
+  await b.click('.tzoom button[aria-label="Zoom out"]'); await b.click('.tzoom button[aria-label="Zoom out"]'); await new Promise(r => setTimeout(r, 150));
+  assert.ok((await scale()) < k0, 'zoomed out');
+  for (let i = 0; i < 12; i++) await b.click('.tzoom button[aria-label="Zoom out"]');
+  assert.ok((await scale()) >= 0.29, 'does not shrink to nothing');
+  for (let i = 0; i < 20; i++) await b.click('.tzoom button[aria-label="Zoom in"]');
+  assert.ok((await scale()) <= 2.51, 'does not grow without limit');
+  assert.ok(Math.abs(await mid()) < 3000, 'still near the middle (not flung away)');
+  const clash = await b.eval<boolean>(`(() => { const z = document.querySelector('.tzoom').getBoundingClientRect(); return [...document.querySelectorAll('.center-btn, .tbar, .count')].some(e => { const r = e.getBoundingClientRect(); return r.width && r.left < z.right && r.right > z.left && r.top < z.bottom && r.bottom > z.top; }); })()`);
+  assert.equal(clash, false, 'the zoom buttons overlap nothing');
+});
+
+test('clicking the CodeMap name or logo goes home (Tree tab with the Start card), also from the keyboard', { skip }, async () => {
+  await fresh(`${ov}/?file=file:js/app.js`, `document.querySelector('.card')`);
+  assert.equal(await b.eval(`!!document.querySelector('.start')`), false, 'starts on a file, no Start card');
+  await b.click('header h1');
+  await b.waitFor(`document.querySelector('.tnode') && document.querySelector('aside.start')`);
+  assert.equal(await b.eval(`document.querySelector('nav .tab-tree').classList.contains('on')`), true, 'on the Tree tab');
+  await b.eval(`document.querySelector('.start-x')?.click()`);
+  await b.eval(`document.querySelector('nav .tab-relations').click()`);
+  await b.waitFor(`document.querySelector('nav .tab-relations').classList.contains('on')`);
+  await b.eval(`document.querySelector('header h1').focus()`);
+  await b.key('Enter');
+  await b.waitFor(`document.querySelector('nav .tab-tree').classList.contains('on') && document.querySelector('aside.start')`);
+});
+
+test('clicking the cow makes it say moo for a moment (and still goes home)', { skip }, async () => {
+  await fresh(`${ov}/?file=file:js/app.js`, `document.querySelector('.card')`);
+  assert.equal(await b.eval(`!!document.querySelector('h1 .moo')`), false, 'quiet at first');
+  await b.click('h1 .logo');
+  await b.waitFor(`/moo/i.test(document.querySelector('h1 .moo')?.textContent ?? '')`);
+  await b.waitFor(`document.querySelector('aside.start')`);
+  const room = await b.eval<boolean>(`(() => { const r = document.querySelector('h1 .moo').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.height > 10; })()`);
+  assert.equal(room, true, 'the bubble is on screen');
+  await b.waitFor(`!document.querySelector('h1 .moo')`, 4000);
+});
+
+test('the Tree 📷 export is a real picture: lines and names drawn, no black blobs, no zoom or compass buttons, and it works on a big tree', { skip }, async () => {
+  const stats = async () => {
+    await b.eval(`window.__png = undefined; HTMLAnchorElement.prototype.click = function () { window.__png = this.href; }`);
+    await b.eval(`[...document.querySelectorAll('header button')].find(x => x.textContent.includes('📷')).click()`);
+    await b.waitFor(`window.__png`, 30000);
+    return b.eval<{ w: number; h: number; black: number; light: number; colours: number }>(`new Promise(ok => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const g = c.getContext('2d'); g.drawImage(i, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data; let black = 0; const seen = new Set(); let light = 0; for (let p = 0; p < d.length; p += 4) { if (d[p] < 12 && d[p+1] < 12 && d[p+2] < 12) black++; if (d[p] > 200 && d[p+1] > 200 && d[p+2] > 200) light++; if (seen.size < 50) seen.add(d[p] + ',' + d[p+1] + ',' + d[p+2]); } ok({ w: c.width, h: c.height, black, light, colours: seen.size }); }; i.src = window.__png; })`);
+  };
+  await b.emulate([{ name: 'prefers-color-scheme', value: 'dark' }]);
+  await fresh(`${ov}/?tab=tree&start=0`, `document.querySelector('.tnode')`);
+  const s = await stats();
+  assert.ok(s.w > 1000 && s.h > 500, 'a full-size picture');
+  assert.ok(s.colours >= 10, `more than a flat colour (${s.colours})`);
+  assert.ok(s.black / (s.w * s.h) < 0.002, `no black blobs (${s.black} black pixels)`);
+  assert.ok(s.light > 500, 'the names are drawn in a readable (light) colour on the dark page');
+  await b.emulate([{ name: 'prefers-color-scheme', value: 'light' }]);
+  await fresh(`${many}/?tab=tree&start=0`, `document.querySelector('.tnode')`);
+  await b.eval(`[...document.querySelectorAll('.tb-btn')].find(x => x.textContent.trim() === 'All')?.click()`);
+  await new Promise(r => setTimeout(r, 800));
+  const big = await stats();
+  assert.ok(big.colours >= 10 && big.black / (big.w * big.h) < 0.002, 'a larger tree exports too');
+});
+
+test('the API and Relations 📷 exports show the boxes and arrows (not an empty picture), without the compass or zoom buttons', { skip }, async () => {
+  const colourful = async () => {
+    await b.eval(`window.__png = undefined; HTMLAnchorElement.prototype.click = function () { window.__png = this.href; }`);
+    await b.eval(`[...document.querySelectorAll('header button')].find(x => x.textContent.includes('📷')).click()`);
+    await b.waitFor(`window.__png`, 30000);
+    return b.eval<number>(`new Promise(ok => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const g = c.getContext('2d'); g.drawImage(i, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data; let n = 0; for (let p = 0; p < d.length; p += 4) { if (Math.max(d[p], d[p+1], d[p+2]) - Math.min(d[p], d[p+1], d[p+2]) > 90) n++; } ok(n); }; i.src = window.__png; })`);
+  };
+  await fresh(`${api}/?tab=api&start=0`, `document.querySelector('.apinode')`);
+  assert.ok((await colourful()) > 3000, 'the API picture has coloured boxes and arrows');
+  await fresh(`${calls}/?file=file:a.py&start=0`, `document.querySelector('.card')`);
+  await b.click('.card .open-all', 'open all');
+  await b.waitFor(`document.querySelectorAll('.card').length > 1`);
+  await new Promise(r => setTimeout(r, 600));
+  assert.ok((await colourful()) > 3000, 'the Relations picture has the boxes');
+});
+
+// ── more coverage for the 📷 export: dark mode, every page, and a big tree ──
+const exportStats = async () => {
+  await b.eval(`window.__png = undefined; HTMLAnchorElement.prototype.click = function () { window.__png = this.href; }`);
+  await b.eval(`[...document.querySelectorAll('header button')].find(x => x.textContent.includes('📷')).click()`);
+  await b.waitFor(`window.__png`, 30000);
+  return b.eval<{ w: number; h: number; coloured: number; black: number; corner: number[] }>(`new Promise(ok => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const g = c.getContext('2d'); g.drawImage(i, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data; let coloured = 0, black = 0; for (let p = 0; p < d.length; p += 4) { if (Math.max(d[p], d[p+1], d[p+2]) - Math.min(d[p], d[p+1], d[p+2]) > 90) coloured++; if (d[p] < 12 && d[p+1] < 12 && d[p+2] < 12) black++; } ok({ w: c.width, h: c.height, coloured, black, corner: [d[0], d[1], d[2]] }); }; i.src = window.__png; })`);
+};
+
+test('📷 export in dark mode: API, Impact and the folder Map all come out as a dark picture with the boxes drawn', { skip }, async () => {
+  await b.emulate([{ name: 'prefers-color-scheme', value: 'dark' }]);
+  try {
+    await fresh(`${api}/?tab=api&start=0`, `document.querySelector('.apinode')`);
+    let s = await exportStats();
+    assert.deepEqual(s.corner, [11, 16, 32], 'the dark page colour, not white or transparent');
+    assert.ok(s.coloured > 3000, `API boxes drawn (${s.coloured})`);
+
+    await fresh(`${prefix}/?file=dir:py`, `document.querySelector('.mini')`);
+    await b.eval(`new Promise(r => setTimeout(r, 600))`);
+    s = await exportStats();
+    assert.deepEqual(s.corner, [11, 16, 32]); assert.ok(s.coloured > 1500, `the folder Map is drawn (${s.coloured})`);
+
+    await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
+    await realClick(`document.querySelector('.card .codebtn-head')`);
+    await b.waitFor(`document.querySelector('.drawer .dactions')`);
+    await realClick(`[...document.querySelectorAll('.dactions button')].find(x => /What breaks/.test(x.textContent))`);
+    await b.waitFor(`!document.querySelector('.radar') && document.querySelector('.inode.k-target')`, 9000);
+    s = await exportStats();
+    assert.deepEqual(s.corner, [11, 16, 32]); assert.ok(s.coloured > 1500, `the Impact page is drawn (${s.coloured})`);
+  } finally { await b.emulate([{ name: 'prefers-color-scheme', value: 'light' }]); }
+});
+
+test('📷 export of a big tree (130 folders open after a search) finishes quickly and is a real picture', { skip }, async () => {
+  const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
+  const big = mkdtempSync(`${tmpdir()}/cm-bigexp-`);
+  for (let d = 0; d < 130; d++) { mkdirSync(`${big}/d${String(d).padStart(3, '0')}`); for (let k = 0; k < 4; k++) writeFileSync(`${big}/d${String(d).padStart(3, '0')}/f${k}.py`, `x${k} = ${k}\n`); }
+  const { server, port } = await serve(big, 0, {}, true); servers.push(server);
+  try {
+    await fresh(`http://127.0.0.1:${port}/?tab=tree&start=0`, `document.querySelector('.tnode')`);
+    await b.click('.filters > button'); await b.type('.filters .panel input', '.py');
+    await b.waitFor(`document.querySelector('.tree .count')`);
+    await b.eval(`new Promise(r => setTimeout(r, 700))`);
+    const t0 = Date.now(); const s = await exportStats(); const ms = Date.now() - t0;
+    assert.ok(ms < 15000, `done in ${ms} ms`);
+    assert.ok(s.coloured > 500 && s.black / (s.w * s.h) < 0.002, 'dots and lines drawn, no black blobs');
+  } finally { rmSync(big, { recursive: true, force: true }); }
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { index, isTestFile, setColorMode, withoutTests, type ColorMode, type Graph } from './data';
 import { TreeView, type Reveal } from './TreeView';
 import { RelationsView, type CanvasSnap, type Focus, type TypedAsk } from './RelationsView';
@@ -25,6 +25,7 @@ import { FiltersContext, loadFilters, saveFilters, type Filters } from './filter
 import { isTestPath } from '../../src/shared/query.js';
 import type { Hit } from './search';
 import { toPng } from 'html-to-image';
+import { treeToPng } from './exportTree';
 
 type Tab = 'tree' | 'relations' | 'api';
 interface View { tab: Tab; focus?: Focus; reveal?: Reveal; apiHl?: Reveal }   // where you are (one step of the back history)
@@ -112,11 +113,16 @@ function AppInner() {
     const el = document.querySelector<HTMLElement>('main .tree, main .flow');
     if (!el) return;
     setBusy(true);
+    // Showing the busy state re-renders the page, and the API view then rebuilds its boxes (React Flow keeps them invisible until it has measured
+    // them again): capturing at once gave an empty picture. A few frames later everything is drawn again.
+    for (let i = 0; i < 4; i++) await new Promise(r => requestAnimationFrame(() => r(undefined)));
     try {
       const dark = matchMedia('(prefers-color-scheme: dark)').matches;
-      const url = await toPng(el, {
-        pixelRatio: 2, backgroundColor: dark ? '#0b1020' : '#f8fafc',
-        filter: n => !(n instanceof HTMLElement && (n.classList.contains('react-flow__controls') || n.classList.contains('hint') || n.classList.contains('count'))),
+      const bg = dark ? '#0b1020' : '#f8fafc';
+      // (the boxes-and-arrows views are exported from React Flow's own drawing layer: pointed at the outer container the picture comes out empty)
+      const url = el.classList.contains('tree') ? await treeToPng(el, bg) : await toPng(el.querySelector<HTMLElement>('.react-flow__renderer') ?? el, {
+        pixelRatio: 2, backgroundColor: bg,
+        filter: n => !(n instanceof HTMLElement && ['react-flow__controls', 'hint', 'count', 'center-btn', 'tzoom'].some(c => n.classList.contains(c))),
       });
       const a = document.createElement('a');
       a.href = url; a.download = `codemap-${graph?.root ?? 'project'}-${tab}.png`; a.click();
@@ -169,6 +175,16 @@ function AppInner() {
   const doneCount = progress ? exploredCount(progress, explored) : 0;
   const closeStart = () => setStartOpen(false);
   const showStart = () => { go({ tab: 'tree' }); setStartOpen(true); };
+  // the cow says moo when clicked (a small speech bubble for a moment; the click still takes you home)
+  const [moo, setMoo] = useState<string>();
+  const mooTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const mooCount = useRef(0);
+  const sayMoo = () => {
+    const words = ['Moo!', 'Mooo!', 'Moo-ve along!', 'Moo? 🐮', 'Mooooo!'];
+    setMoo(words[mooCount.current++ % words.length]);
+    clearTimeout(mooTimer.current); mooTimer.current = setTimeout(() => setMoo(undefined), 1600);
+  };
+  useEffect(() => () => clearTimeout(mooTimer.current), []);
 
   const openFile = (id: string, sym?: string) => {
     if (!filters.showTests && isTestFile(idx?.byId.get(id)?.path)) setFilters({ ...filters, showTests: true });          // you asked for a test file: it has to be visible
@@ -265,7 +281,7 @@ function AppInner() {
     <ChangesContext.Provider value={changeMarks}>
       <div className="app">
         <header>
-          <h1><span className="logo">🐮</span> CodeMap</h1>
+          <h1 className={idx ? 'home-link' : ''} {...(idx ? { role: 'button', tabIndex: 0, title: 'Home', 'aria-label': 'CodeMap: back to the home screen', onClick: showStart, onKeyDown: (e: KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showStart(); } } } : {})}><span className="logo" onClick={sayMoo}>🐮</span> CodeMap{moo && <span className="moo" role="status" key={mooCount.current}>{moo}</span>}</h1>
           {idx && <SearchBox idx={idx} onPick={onPick} onAsk={onAsk} onFolder={openFolder} />}
           {progress && progress.total > 0 && (
             <div className="prog" title={repo ? `${repo.display}${repo.ref ? ` @ ${repo.ref}` : ''}${repo.subdir ? ` / ${repo.subdir}` : ''}\ncommit ${repo.commit.slice(0, 8)}, fetched ${new Date(repo.fetchedAt).toLocaleString()}\nA downloaded copy: Sync fetches the latest.\nYou've opened ${doneCount} out of ${progress.total} files` : `You've opened ${doneCount} out of ${progress.total} files`}>

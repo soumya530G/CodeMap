@@ -12,7 +12,7 @@ Everything is worked out by reading the code (no AI, no network, nothing leaves 
 You need **Node.js** and npm. It was developed and tested on Node 26; I haven't tried older versions.
 
 ```bash
-git clone <this repo> codemap && cd codemap
+git clone https://github.com/soumya530G/CodeMap.git codemap && cd codemap
 npm install        # also builds the web page and the command
 npm link           # once: makes the `codemap` command available everywhere
 ```
@@ -36,7 +36,7 @@ Prefer not to link it? `npm run serve -- /path/to/your/project` does the same fr
 <summary>`codemap: command not found`?</summary>
 
 1. **Did the build run?** After `npm install` there must be a `dist/cli.js` file in the CodeMap folder. If not, run `npm run build` (newer npm versions print a warning about blocked install scripts; the one about `esbuild` is harmless).
-2. **Is the command linked?** `ls "$(npm prefix -g)/bin"` should list `codemap`. If it doesn't, run `npm link` again *after* the build.
+2. **Is the command linked?** `ls "$(npm prefix -g)/bin"` should list `codemap`. If it doesn't, run `npm link` again _after_ the build.
 3. **Is that folder on your `PATH`?** `echo "$(npm prefix -g)/bin"` must appear in `echo $PATH`. With a version manager (mise, nvm, asdf) you may need a new terminal, or `mise reshim` / `hash -r`.
 4. **Is it the current version?** The command needs `"bin"` in `package.json` and a `src/launch.ts` file; an older clone doesn't have them. `git pull`.
 
@@ -54,6 +54,7 @@ Add this to your project's `.vscode/tasks.json`, then run it from **Terminal →
   "tasks": [{ "label": "codemap", "type": "shell", "command": "codemap", "problemMatcher": [], "isBackground": true }]
 }
 ```
+
 </details>
 
 ## What you get
@@ -65,7 +66,7 @@ folder you have explored, and finishing a folder gets a little celebration. Zoom
 thing each one is (`func`, `struct`, `class`, `const`...). Click a row to open the file that defines it; an arrow shows the link and the box you are on gets a yellow halo.
 Hover a row to preview where it goes. A trail at the top remembers the path you followed.
 
-**Big trees, kept small.** In a big project the Tree opens as a compact overview instead of thousands of boxes. Hover a folder and press **📌** to *pin* it: it becomes its own root, and you can pin up to four folders to compare them side by side (**＋** adds another, **✓ Done** finishes). **← Back** returns to the whole project, **Level 1 / 2 / 3 / All** opens the tree to that depth, and your pins are remembered per project. A search or a file-type filter opens the matching folders for you (capped, so a huge project never freezes).
+**Big trees, kept small.** In a big project the Tree opens as a compact overview instead of thousands of boxes. Hover a folder and press **📌** to _pin_ it: it becomes its own root, and you can pin up to four folders to compare them side by side (**＋** adds another, **✓ Done** finishes). **← Back** returns to the whole project, **Level 1 / 2 / 3 / All** opens the tree to that depth, and your pins are remembered per project. A search or a file-type filter opens the matching folders for you (capped, so a huge project never freezes).
 
 **Test files are hidden by default** in the Tree, Relations, API and Impact views, so you see the real code first. Tick **Test files** in ⚙ Filters to bring them back (Impact shows a small note about this for a few seconds, with a ✕ to close it). Opening a test file by search or link turns them on for you.
 
@@ -103,36 +104,36 @@ what the analyzer found in that file; **Tidy up** to arrange boxes neatly; PNG e
 
 ### Reading the picture
 
-| You see | It means |
-|---|---|
-| Solid arrow | A sure match: this exact name is defined there |
-| Dashed arrow, **best guess** chip | Likely, but inferred: through a re-export, a wildcard, or from how a variable was created (`w = new Widget(); w.run()`) |
-| `×4 · line 49` | Used 4 times; the first use is on line 49 of this file (hover for all lines) |
-| Red dashed box (API view) | An endpoint is called but no server route matches it |
-| 📦 Packages | Libraries a file imports from outside your project, one row per package (click it for the names, `</>` for where the file uses it). Off by default (tick **Packages** in Filters); folded when on, and the language's built-in libraries join it once ticked too |
-| Ring on a folder | Green arc: part explored. Gold ring: all of it |
+| You see                           | It means                                                                                                                                                                                                                                                         |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Solid arrow                       | A sure match: this exact name is defined there                                                                                                                                                                                                                   |
+| Dashed arrow, **best guess** chip | Likely, but inferred: through a re-export, a wildcard, or from how a variable was created (`w = new Widget(); w.run()`)                                                                                                                                          |
+| `×4 · line 49`                    | Used 4 times; the first use is on line 49 of this file (hover for all lines)                                                                                                                                                                                     |
+| Red dashed box (API view)         | An endpoint is called but no server route matches it                                                                                                                                                                                                             |
+| 📦 Packages                       | Libraries a file imports from outside your project, one row per package (click it for the names, `</>` for where the file uses it). Off by default (tick **Packages** in Filters); folded when on, and the language's built-in libraries join it once ticked too |
+| Ring on a folder                  | Green arc: part explored. Gold ring: all of it                                                                                                                                                                                                                   |
 
 ### Keyboard
 
-| Keys | Does |
-|---|---|
-| `/` or `Ctrl`/`⌘`+`K` | Search (↑ ↓ to choose, Enter to open) |
-| `Esc` | Close the code drawer, the Start card or the search results |
-| `Alt`+`←` / `Alt`+`→` | Back / forward through the tabs and files you've visited (same as the ← button and your browser's Back) |
-| `Alt`+`Shift`+`←` / `→` | Previous / next file along your trail |
-| `Ctrl`+`Z` | Undo your last change on the canvas (also the Undo button) |
+| Keys                    | Does                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------- |
+| `/` or `Ctrl`/`⌘`+`K`   | Search (↑ ↓ to choose, Enter to open)                                                                   |
+| `Esc`                   | Close the code drawer, the Start card or the search results                                             |
+| `Alt`+`←` / `Alt`+`→`   | Back / forward through the tabs and files you've visited (same as the ← button and your browser's Back) |
+| `Alt`+`Shift`+`←` / `→` | Previous / next file along your trail                                                                   |
+| `Ctrl`+`Z`              | Undo your last change on the canvas (also the Undo button)                                              |
 
 You can also link straight to a view: `/?file=file:src/app.ts` opens a file in Relations, `/?tab=api` opens the API view.
 
 ## What it understands
 
-| Language | Reads | API detection |
-|---|---|---|
-| **Python** | `import`, `from ... import` (including relative), classes, functions and methods | Flask and FastAPI routes (including `Blueprint`/`APIRouter` prefixes); `requests` / `httpx` calls |
-| **Go** | imports (resolved through `go.mod`), functions, methods, structs, interfaces, types, constants; uses of names from other files of the same package | `net/http`, gin, echo and chi routes (including `Group` / `Route` prefixes); `net/http` client calls |
-| **JavaScript / TypeScript / TSX** | `import`, re-exports, `require`, `import()` with a literal path, `tsconfig` paths, classes, functions, types | Express and Fastify routes (including `app.use('/api', router)` mounts); `fetch`, `axios`, and local fetch helpers |
-| **HTML** | `<script src>`, `<link href>`, and which CSS rules each `class=` / `id=` uses | |
-| **CSS** | `@import`, class and id selectors | |
+| Language                          | Reads                                                                                                                                              | API detection                                                                                                      |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| **Python**                        | `import`, `from ... import` (including relative), classes, functions and methods                                                                   | Flask and FastAPI routes (including `Blueprint`/`APIRouter` prefixes); `requests` / `httpx` calls                  |
+| **Go**                            | imports (resolved through `go.mod`), functions, methods, structs, interfaces, types, constants; uses of names from other files of the same package | `net/http`, gin, echo and chi routes (including `Group` / `Route` prefixes); `net/http` client calls               |
+| **JavaScript / TypeScript / TSX** | `import`, re-exports, `require`, `import()` with a literal path, `tsconfig` paths, classes, functions, types                                       | Express and Fastify routes (including `app.use('/api', router)` mounts); `fetch`, `axios`, and local fetch helpers |
+| **HTML**                          | `<script src>`, `<link href>`, and which CSS rules each `class=` / `id=` uses                                                                      |                                                                                                                    |
+| **CSS**                           | `@import`, class and id selectors                                                                                                                  |                                                                                                                    |
 
 Anything else still appears in the tree, just without relations.
 
@@ -163,20 +164,20 @@ A thing is a symbol name, a file path or name, `path#name` (e.g. `a.py#helper`),
 and exit code 2 instead of a guess. `--dir <folder>` analyses another project, `--depth <n>` limits how far `blast` follows callers.
 Every use is attributed to the function around it, and answers marked **[best guess]** involve at least one inferred link.
 
-| Flag | Meaning |
-|---|---|
+| Flag               | Meaning                                                                                                                                       |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `-p`, `--port <n>` | Port to listen on. Default 4173; if that is busy the next free one is used. An explicit port is respected exactly (and is an error if taken). |
-| `--no-open` | Don't open the browser (also: set `CODEMAP_NO_OPEN=1`) |
+| `--no-open`        | Don't open the browser (also: set `CODEMAP_NO_OPEN=1`)                                                                                        |
 
 Working on CodeMap itself: `npm run dev -- <dir>` runs the server plus a hot-reloading viewer at http://localhost:5173; `npm run build` rebuilds the page and the command.
 
 Tuning (flags, or a `codemap.config.json` in the project folder):
 
-| Flag | Config key | Meaning |
-|---|---|---|
-| `--ignore <pattern>` (repeatable) | `"ignore": ["generated/", "*.pb.go"]` | Extra `.gitignore`-style patterns to skip |
-| `--no-gitignore` | `"respectGitignore": false` | Don't read `.gitignore` files (root and nested ones are honoured by default) |
-| `--max-file-kb <n>` | `"maxFileKB": 1000` | Skip files bigger than this |
+| Flag                              | Config key                            | Meaning                                                                      |
+| --------------------------------- | ------------------------------------- | ---------------------------------------------------------------------------- |
+| `--ignore <pattern>` (repeatable) | `"ignore": ["generated/", "*.pb.go"]` | Extra `.gitignore`-style patterns to skip                                    |
+| `--no-gitignore`                  | `"respectGitignore": false`           | Don't read `.gitignore` files (root and nested ones are honoured by default) |
+| `--max-file-kb <n>`               | `"maxFileKB": 1000`                   | Skip files bigger than this                                                  |
 
 `node_modules`, `.git`, `dist`, `build`, `vendor` and similar folders are always skipped, and minified or bundled files are listed but not parsed.
 `CODEMAP_PROFILE=1` prints how long each phase took.
@@ -199,14 +200,14 @@ codemap diff --fail-on-broken      # exit code 3 if the change broke an import o
 
 It compares two versions of the code as graphs, so it tells you what a reviewer wants to know without reading every line:
 
-| It reports | Example |
-|---|---|
-| Files and functions added, removed, edited, renamed | `3 new files`, `render_pdf removed`, `old.py → new.py (edited)` |
-| API endpoints | `new POST /orders, nothing in the project calls it` |
-| New dependencies | `new package requests`, `ui/ now depends on db/` |
-| What the edits could break | each edited function: who uses it, how many files and endpoints it could reach (💥 opens the Impact page) |
-| What the change broke | an import of a name that no longer exists, a call to a method that was removed |
-| Things to look at | new shell, network or file access, `eval`, unsafe loading of data, SQL built from strings, raw HTML, a widely used function edited, a used function removed, code changed with no test touched |
+| It reports                                          | Example                                                                                                                                                                                        |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Files and functions added, removed, edited, renamed | `3 new files`, `render_pdf removed`, `old.py → new.py (edited)`                                                                                                                                |
+| API endpoints                                       | `new POST /orders, nothing in the project calls it`                                                                                                                                            |
+| New dependencies                                    | `new package requests`, `ui/ now depends on db/`                                                                                                                                               |
+| What the edits could break                          | each edited function: who uses it, how many files and endpoints it could reach (💥 opens the Impact page)                                                                                      |
+| What the change broke                               | an import of a name that no longer exists, a call to a method that was removed                                                                                                                 |
+| Things to look at                                   | new shell, network or file access, `eval`, unsafe loading of data, SQL built from strings, raw HTML, a widely used function edited, a used function removed, code changed with no test touched |
 
 The old version is read out of git **without a checkout** (the same safe extraction as for downloaded repositories), so your working folder is never touched. Your uncommitted work and files git has never seen are included, and git's rename detection keeps a moved file from showing up as "removed and added". A project that is a folder of a bigger repository works too.
 
@@ -229,6 +230,7 @@ In the page: the **Git** icon (above the compass) (also a row in the Welcome box
 It uses plain `git`, so it works with GitHub, GitLab, Forgejo, Gitea, Codeberg, Bitbucket and any git host. There is no host API and CodeMap never asks for or stores a password or token: it uses your own git setup. **If `git clone <link>` works in your terminal, this works.** Public repositories need nothing; for private ones, an SSH key or your saved git login. (Pull-request links come with the Changes view, which is not built yet.)
 
 **It is built for repositories you do not trust:**
+
 - Nothing from the repository is ever run: no hooks, no scripts, no build.
 - There is **no normal checkout**. Git only downloads the repository data; CodeMap lists what is in it and writes out just the plain code files (Python, Go, JS/TS, HTML, CSS) itself, into a private folder (`~/.config/codemap/repos/`, readable by you only). Symlinks, submodules, `..` and `.git` paths and odd file names are never written, so a repository cannot choose where anything lands. `.env` files and other non-code files are not even copied.
 - Only `https` and `ssh` links are accepted. Git's other transports (`ext::` can run commands, `file://` reads local disks) are refused, from the page and the command line alike. A password or token in a link is dropped, not stored or shown.
@@ -289,27 +291,27 @@ codemap context --check AGENTS.md        # exit code 3 if that map is out of dat
 
 Add it once per tool (run it from your project folder, or add `--dir /path/to/project`):
 
-| Tool | How |
-|---|---|
-| Claude Code | `claude mcp add codemap -- codemap mcp` |
-| Cursor | in `.cursor/mcp.json`: `{ "mcpServers": { "codemap": { "command": "codemap", "args": ["mcp"] } } }` |
-| VS Code | in `.vscode/mcp.json`: `{ "servers": { "codemap": { "type": "stdio", "command": "codemap", "args": ["mcp"] } } }` |
+| Tool        | How                                                                                                               |
+| ----------- | ----------------------------------------------------------------------------------------------------------------- |
+| Claude Code | `claude mcp add codemap -- codemap mcp`                                                                           |
+| Cursor      | in `.cursor/mcp.json`: `{ "mcpServers": { "codemap": { "command": "codemap", "args": ["mcp"] } } }`               |
+| VS Code     | in `.vscode/mcp.json`: `{ "servers": { "codemap": { "type": "stdio", "command": "codemap", "args": ["mcp"] } } }` |
 
 What the assistant can ask (eleven tools, all read-only):
 
-| Tool | Answers |
-|---|---|
-| `project_overview` | what the project is, where to begin, the most used files |
-| `project_map` | the whole compact map above, sized to a token budget |
-| `find` | files, functions, folders and endpoints by name |
-| `who_uses` | everything that references a function or file |
-| `blast_radius` | what breaks if you change it, by distance, with endpoints |
-| `path_between` | how A reaches B |
-| `change_summary` | what a change did to the structure (needs a git repository) |
-| `dead_code` | what nothing uses |
-| `missing_things` | imports, files and methods that do not exist, with "did you mean" |
-| `explain_error` | a pasted stack trace as the steps in your code, ending at the suspect |
-| `read_code` | the source of a function or a line range of a file (only files CodeMap analysed) |
+| Tool               | Answers                                                                          |
+| ------------------ | -------------------------------------------------------------------------------- |
+| `project_overview` | what the project is, where to begin, the most used files                         |
+| `project_map`      | the whole compact map above, sized to a token budget                             |
+| `find`             | files, functions, folders and endpoints by name                                  |
+| `who_uses`         | everything that references a function or file                                    |
+| `blast_radius`     | what breaks if you change it, by distance, with endpoints                        |
+| `path_between`     | how A reaches B                                                                  |
+| `change_summary`   | what a change did to the structure (needs a git repository)                      |
+| `dead_code`        | what nothing uses                                                                |
+| `missing_things`   | imports, files and methods that do not exist, with "did you mean"                |
+| `explain_error`    | a pasted stack trace as the steps in your code, ending at the suspect            |
+| `read_code`        | the source of a function or a line range of a file (only files CodeMap analysed) |
 
 The project is read when the server starts and again, changed files only, when an answer is older than ten seconds or a tool is called with `refresh: true`. Long answers are cut with an "and N more" note so they fit an assistant's memory.
 
@@ -366,4 +368,8 @@ test/            unit, server and browser tests, plus fixtures/
 docs/            screenshots
 ```
 
-Plans and parked ideas live in [`TODO.md`](TODO.md) and [`future_improvements.md`](future_improvements.md).
+Parked ideas live in [`docs/future_improvements.md`](docs/future_improvements.md).
+
+## License
+
+[MIT](LICENSE). Third-party licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

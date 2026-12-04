@@ -1,9 +1,38 @@
 {
   "name": "codemap",
   "version": "0.1.0",
-  "private": true,
-  "type": "module",
   "description": "Deterministic code explorer: folder tree, file-to-file relations and an API map, in your browser. No LLM, no network.",
+  "license": "MIT",
+  "author": "soumya530G",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/soumya530G/CodeMap.git"
+  },
+  "bugs": {
+    "url": "https://github.com/soumya530G/CodeMap/issues"
+  },
+  "homepage": "https://github.com/soumya530G/CodeMap#readme",
+  "keywords": [
+    "code-visualization",
+    "code-explorer",
+    "dependency-graph",
+    "static-analysis",
+    "tree-sitter",
+    "api-map",
+    "mcp"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "bin": {
+    "codemap": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "viewer/dist",
+    "THIRD_PARTY_NOTICES.md"
+  ],
   "scripts": {
     "analyze": "tsx src/cli.ts analyze",
     "serve": "tsx src/cli.ts serve",
@@ -40,8 +69,5 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
-  },
-  "bin": {
-    "codemap": "dist/cli.js"
   }
 }

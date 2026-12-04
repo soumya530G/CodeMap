@@ -21,6 +21,12 @@ npm install
 | `npm run build`   | Build the viewer and the `codemap` command |
 | `npm run analyze` | Run the analyser from source               |
 
+## Shortcuts and releases
+
+If you have [just](https://just.systems), `just` lists shortcuts: `just pretty`, `just lint`, `just check`, and so on.
+
+Maintainers release with `just release X.Y.Z`. Add a `## [X.Y.Z] - date` section to `CHANGELOG.md` and commit it first. The recipe bumps the version, commits, tags and pushes; GitHub Actions then tests, creates the release and publishes to npm. `just tag` tags the version already in `package.json`.
+
 ## Pull requests
 
 - Keep each PR focused on one change.

@@ -133,7 +133,7 @@ export function ChangesPanel({
           </p>
           <label className="chg-overlay">
             <input type="checkbox" checked={overlay} onChange={(e) => setOverlay(e.target.checked)} /> Colour the Tree
-            and the boxes <small>(green new · orange edited)</small>
+            and the boxes <small>(green new · orange edited · faded removed)</small>
           </label>
           <table className="chg-table">
             <tbody>

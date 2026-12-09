@@ -3443,7 +3443,21 @@ nav button.tab-open.on {
   font-weight: 700;
   margin-top: 12px;
 }
-/* colouring: new = green, edited = orange, moved = blue */
+/* colouring: new = green, edited = orange, moved = blue, removed = faded, italic, dashed outline */
+.tnode.ghost {
+  opacity: 0.7;
+  cursor: default;
+}
+.tnode.ghost circle:not(.chg-ring) {
+  stroke: var(--muted);
+  stroke-width: 2px;
+  stroke-dasharray: 3 3;
+}
+.tnode.ghost text.fname,
+.tnode.ghost text.dirname {
+  font-style: italic;
+  fill: var(--muted);
+}
 .tnode .chg-ring {
   stroke-width: 3.5px;
 }

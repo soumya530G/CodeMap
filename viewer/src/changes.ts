@@ -7,8 +7,15 @@ export interface ChangeMarks {
   files: ReadonlyMap<string, 'added' | 'edited' | 'renamed'>; // file id -> what happened to it
   syms: ReadonlyMap<string, 'added' | 'edited'>; // symbol id -> what happened to it
   folders: ReadonlySet<string>; // folder ids that contain a change
+  removed: readonly string[]; // paths of files deleted by the change (the Tree draws them faded)
 }
-export const NO_CHANGES: ChangeMarks = { on: false, files: new Map(), syms: new Map(), folders: new Set() };
+export const NO_CHANGES: ChangeMarks = {
+  on: false,
+  files: new Map(),
+  syms: new Map(),
+  folders: new Set(),
+  removed: [],
+};
 export const ChangesContext = createContext<ChangeMarks>(NO_CHANGES);
 
 export interface ChangesMeta {
@@ -41,11 +48,12 @@ export function marksOf(result: DiffResult, on: boolean): ChangeMarks {
     files.set(`file:${p}`, 'edited');
     dirsOf(p);
   }
+  for (const p of result.files.removed) dirsOf(p);
   for (const r of result.files.renamed) {
     files.set(`file:${r.to}`, 'renamed');
     dirsOf(r.to);
   }
   for (const s of result.symbols.added) syms.set(s.id, 'added');
   for (const s of result.symbols.changed) syms.set(s.id, 'edited');
-  return { on, files, syms, folders };
+  return { on, files, syms, folders, removed: result.files.removed };
 }

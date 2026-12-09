@@ -1011,7 +1011,7 @@ function Inner({
   );
   const moreS = useCallback((layer: number) => setExpandedLayers((s) => new Set([...s, layer])), []);
 
-  /** 🧹 on the Files page closes the full boxes only (the Map stays); on the Map it puts the folders back to just the top panel (the Files stay). */
+  /** 🧹 on the Files page closes the full boxes only (the Map stays); on the Map it clears everything (Undo brings it back). */
   const clearPage = useCallback(() => {
     if (pageRef.current === 'impact') {
       closeImpact();
@@ -1045,12 +1045,7 @@ function Inner({
       });
       return;
     }
-    pushUndo();
-    applyFolders(root, new Map([[root, defaultLimit(root)]]));
-    setHoverFile(undefined);
-    setPinned(undefined);
-    setAskDir(undefined);
-    setTimeout(() => fitBelowBar(), 80);
+    clearAll(); // on the Map: everything goes, and Undo brings it back
   }, [clearAll, closeImpact, setErrText, pushUndo, applyFolders, defaultLimit, setNodes, setEdges, fitBelowBar]); // eslint-disable-line react-hooks/exhaustive-deps
   folderCb.current = {
     toggle: toggleDir,

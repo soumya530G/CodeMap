@@ -60,13 +60,40 @@ function keepSet(idx: Index, f: Filters): Set<string> | undefined {
   return keep;
 }
 
-function build(idx: Index, id: string, open: Set<string>, keep?: Set<string>): T {
-  const node = idx.byId.get(id)!;
+/** Files a change deleted: drawn faded in the Tree (with any folder that went away too), so the picture shows what is gone. */
+interface Ghosts {
+  byId: Map<string, GNode>;
+  kids: Map<string, string[]>;
+}
+const NO_GHOSTS: Ghosts = { byId: new Map(), kids: new Map() };
+const ghostId = (p: string) => `ghost:${p}`;
+function ghostsOf(idx: Index, removed: readonly string[]): Ghosts {
+  const gh: Ghosts = { byId: new Map(), kids: new Map() };
+  const add = (parent: string, node: GNode) => {
+    gh.byId.set(node.id, node);
+    gh.kids.set(parent, [...(gh.kids.get(parent) ?? []), node.id]);
+  };
+  for (const p of removed) {
+    if (idx.byId.has(`file:${p}`)) continue;
+    const parts = p.split('/');
+    let parent = 'dir:.';
+    for (let i = 1; i < parts.length; i++) {
+      const path = parts.slice(0, i).join('/'),
+        id = `dir:${path}`;
+      if (!idx.byId.has(id) && !gh.byId.has(id)) add(parent, { id, kind: 'dir', name: parts[i - 1], path });
+      parent = id;
+    }
+    add(parent, { id: ghostId(p), kind: 'file', name: parts[parts.length - 1], path: p });
+  }
+  return gh;
+}
+
+function build(idx: Index, id: string, open: Set<string>, keep?: Set<string>, gh: Ghosts = NO_GHOSTS): T {
+  const node = idx.byId.get(id) ?? gh.byId.get(id)!;
   const kids =
     node.kind === 'dir' && open.has(id)
-      ? (idx.children.get(id) ?? [])
-          .filter((c) => !keep || keep.has(c))
-          .map((c) => build(idx, c, open, keep))
+      ? [...(idx.children.get(id) ?? []).filter((c) => !keep || keep.has(c)), ...(gh.kids.get(id) ?? [])]
+          .map((c) => build(idx, c, open, keep, gh))
           .sort(
             (a, b) =>
               (a.node.kind === 'dir' ? 0 : 1) - (b.node.kind === 'dir' ? 0 : 1) ||
@@ -133,6 +160,17 @@ export function TreeView({
   const box = useRef<HTMLDivElement>(null);
 
   const keep = useMemo(() => keepSet(idx, f), [idx, f]);
+  const searching = f.hideLangs.length > 0 || f.treeText.trim() !== '';
+  const ghosts = useMemo(
+    () =>
+      chg.on && !searching && chg.removed.length
+        ? ghostsOf(
+            idx,
+            chg.removed.filter((p) => f.showTests || !isTestPath(p)),
+          )
+        : NO_GHOSTS, // (a search or file-type filter hides them; so do test files, like the real ones)
+    [idx, chg, searching, f.showTests],
+  );
   // while a filter is active, expand every surviving folder so matches are visible without clicking around
   const forced = f.hideLangs.length > 0 || f.treeText.trim() !== ''; // a real search: every matching folder opens by itself; hiding tests only prunes
   const searchDirs = useMemo(
@@ -153,8 +191,8 @@ export function TreeView({
     const live = livePins.filter((p) => idx.byId.has(p));
     const h = hierarchy<T>(
       live.length
-        ? { node: SYN, kids: live.map((p) => build(idx, p, effOpen, keep)) }
-        : build(idx, rootId, effOpen, keep),
+        ? { node: SYN, kids: live.map((p) => build(idx, p, effOpen, keep, ghosts)) }
+        : build(idx, rootId, effOpen, keep, ghosts),
       (d) => d.kids,
     );
     tree<T>().nodeSize([36, 250])(h);
@@ -163,7 +201,7 @@ export function TreeView({
         n.y! -= 250;
       }); // (the invisible root took the first column)
     return h;
-  }, [idx, effOpen, keep, livePins]);
+  }, [idx, effOpen, keep, livePins, ghosts]);
 
   const nodes = layout.descendants().filter((n) => n.data.node.id !== PINROOT);
   const seenIds = useRef<Set<string> | null>(null); // null on the very first render: nothing animates in then
@@ -360,17 +398,23 @@ export function TreeView({
           {nodes.map((n) => {
             const g = n.data.node;
             const isDir = g.kind === 'dir';
-            const nKids = (idx.children.get(g.id) ?? []).filter((c) => !keep || keep.has(c)).length;
+            const ghost = ghosts.byId.has(g.id);
+            const nKids =
+              (idx.children.get(g.id) ?? []).filter((c) => !keep || keep.has(c)).length +
+              (ghosts.kids.get(g.id)?.length ?? 0);
             const isNew = entering(g.id) && n.parent && n.parent.data.node.id !== PINROOT;
             return (
               <g
                 key={g.id}
-                className={`tnode ${hl === g.id ? 'hl' : ''} ${!isDir && explored?.has(g.id) ? 'explored' : ''}`}
+                className={`tnode ${hl === g.id ? 'hl' : ''} ${!isDir && explored?.has(g.id) ? 'explored' : ''} ${ghost ? 'ghost' : ''}`}
                 style={{ transform: `translate(${n.y}px,${n.x}px)` }}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => {
                   setHl(undefined);
-                  isDir ? (!forced || capped) && toggle(g.id) : onOpenFile(g.id);
+                  if (isDir) {
+                    if (!forced || capped) toggle(g.id);
+                  } else if (ghost) say('That file was removed in this change, so there is nothing to open.');
+                  else onOpenFile(g.id);
                 }}
               >
                 <g
@@ -418,8 +462,11 @@ export function TreeView({
                       </title>
                     </circle>
                   )}
-                  <circle r={isDir ? 11 : 7.5} fill={colorOf(g)} />
-                  {chg.on && isDir && chg.folders.has(g.id) && (
+                  <circle r={isDir ? 11 : 7.5} fill={ghost ? 'none' : colorOf(g)} />
+                  {ghost && (
+                    <title>{isDir ? 'this folder was removed in this change' : 'removed in this change'}</title>
+                  )}
+                  {chg.on && isDir && !ghost && chg.folders.has(g.id) && (
                     <circle className="chg-dot" r={4} cx={12} cy={-12}>
                       <title>something in here changed</title>
                     </circle>
@@ -434,6 +481,7 @@ export function TreeView({
                     {isDir && !effOpen.has(g.id) && nKids ? ` (${nKids})` : ''}
                   </text>
                   {isDir &&
+                    !ghost &&
                     onOpenFolder && ( // hover a folder: open it (all its files as small boxes) in Relations
                       <g
                         className="tgo"
@@ -451,6 +499,7 @@ export function TreeView({
                       </g>
                     )}
                   {isDir &&
+                    !ghost &&
                     g.id !== rootId && ( // hover a folder: pin it (the tree then shows only pinned folders)
                       <g
                         className={`tgo tpin ${adding && pins.includes(g.id) ? 'on' : ''}`}

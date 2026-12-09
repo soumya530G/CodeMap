@@ -21,8 +21,12 @@ Ideas parked for later. Not planned, not scheduled.
 
 ## Performance
 
-- Parse files in worker threads (tree-sitter parsing is ~35% of cold time).
-- Persist the per-file cache on disk so the first load after a restart is fast too.
+- Parse files in worker threads (tree-sitter parsing is ~35% of cold time). Only the very first open of a huge project would gain: restarts and reloads are already fast thanks to the on-disk parse cache. Each worker needs its own copy of the WebAssembly grammars.
+
+## Tree and folder view
+
+- **Fold single-child folder chains** in the Tree: a folder whose only content is another folder (Java's `src/main/java/com/acme`, deep monorepo paths) would show as one node labelled with the whole path. Mostly useful once Java or Kotlin are supported.
+- **Folder view polish**: "open one more level" and "close all" buttons on a folder panel. (The other ideas under this name are done or obsolete: the Map draws no lines any more, and opened folders already come back after a reload.)
 
 ## Friendly guide character (mascot)
 
@@ -35,10 +39,6 @@ Ideas parked for later. Not planned, not scheduled.
   no tracing tool is installed. Dark mode needs a light "sticker" edge around the cow; a separate head-only, thicker-line version for the 16-32px favicon.
 - Open questions: install vtracer or write our own; white vs transparent face; where it goes (tab icon, header logo, Start card, empty states, toasts);
   keep the name "codemap"?; is the drawing the user's / licensed.
-
-## Packaging
-
-- A LICENSE file (author's choice) and, if it is ever published to npm, drop `"private": true` and add `files`/`repository` fields.
 
 ## AI, the codemap way: our own MCP server
 

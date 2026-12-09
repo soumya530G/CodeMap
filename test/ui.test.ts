@@ -3692,6 +3692,37 @@ test('AI, Diff and Git panels never stack: opening one closes the others', { ski
 });
 
 test(
+  '📂 Open: pressing Open straight after the dialog appears still works, even when the session token arrives late (a slow machine used to get "missing or wrong session token")',
+  { skip },
+  async () => {
+    process.env.CODEMAP_ALLOW_LOCAL_REPOS = '1';
+    try {
+      rmSync('test/.tmp-cap/repos', { recursive: true, force: true });
+      mkdirSync('test/.tmp-cap/repos', { recursive: true });
+      const link = localRepo('late-token');
+      await fresh(`${calls}/?tab=tree`, `document.querySelector('.tnode')`);
+      // make the token request slow, like a busy machine
+      await b.eval(
+        `(() => { const f = window.fetch.bind(window); window.fetch = (u, o) => (String(u) === '/repo' ? new Promise(r => setTimeout(r, 1500)).then(() => f(u, o)) : f(u, o)); })()`,
+      );
+      await realClick(`document.querySelector('button.tab-open')`);
+      await b.waitFor(`document.querySelector('.repo-dialog .repo-url')`);
+      await b.type('.repo-url', link);
+      await b.eval(`document.querySelector('.repo-go').click()`); // well before the token has arrived
+      await waitForRepoJob();
+      assert.equal(
+        await b.eval<string>(`document.querySelector('.repo-dialog').innerText`).then((t) => /session token/.test(t)),
+        false,
+        'no token complaint',
+      );
+      assert.equal(await b.eval(`!!document.querySelector('.repo-job.ready')`), true, 'the download finished');
+    } finally {
+      delete process.env.CODEMAP_ALLOW_LOCAL_REPOS;
+    }
+  },
+);
+
+test(
   '🔀 Pull request: a pasted request link opens in its own viewer that starts on Diff, named after the request, with the Tree coloured',
   { skip },
   async () => {

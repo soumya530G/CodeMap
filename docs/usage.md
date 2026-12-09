@@ -154,7 +154,7 @@ It compares two versions of the code as graphs, so it tells you what a reviewer 
 
 The old version is read out of git **without a checkout** (the same safe extraction as for downloaded repositories), so your working folder is never touched. Your uncommitted work and files git has never seen are included, and git's rename detection keeps a moved file from showing up as "removed and added". A project that is a folder of a bigger repository works too.
 
-In the page, the **Diff** icon (above the compass) opens the same answer as a panel and colours it in: new files green, edited orange, renamed blue in the Tree and on the file boxes (a **NEW / EDITED / MOVED** badge, and a stripe on each function that changed), and a dot on every folder that holds a change. Rows open the file, 💥 asks "what breaks", and "Copy for a pull-request comment" copies the markdown. Assistants get it as the `change_summary` MCP tool.
+In the page, the **Diff** icon (above the compass) opens the same answer as a panel and colours it in: new files green, edited orange, renamed blue in the Tree and on the file boxes, and removed files shown as faded, italic ghosts in the Tree (a deleted folder too, with what was in it) (a **NEW / EDITED / MOVED** badge, and a stripe on each function that changed), and a dot on every folder that holds a change. Rows open the file, 💥 asks "what breaks", and "Copy for a pull-request comment" copies the markdown. Assistants get it as the `change_summary` MCP tool.
 
 Only direct references are seen, and the "things to look at" are for a human to judge, not verdicts. A pull or merge request by link works too, see below.
 

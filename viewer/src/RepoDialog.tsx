@@ -55,6 +55,7 @@ export function RepoDialog({ initialUrl, onClose }: { initialUrl?: string; onClo
   const [recent, setRecent] = useState<Recent[]>([]);
   const [total, setTotal] = useState(0);
   const token = useRef<string>('');
+  const tokenReady = useRef<Promise<void>>(Promise.resolve()); // the session token is fetched when the dialog opens; a request waits for it
 
   const loadRecent = useCallback(() => {
     fetch('/repos')
@@ -66,7 +67,7 @@ export function RepoDialog({ initialUrl, onClose }: { initialUrl?: string; onClo
       .catch(() => {});
   }, []);
   useEffect(() => {
-    fetch('/repo')
+    tokenReady.current = fetch('/repo')
       .then((r) => r.json())
       .then((j) => {
         token.current = j.token ?? '';
@@ -82,12 +83,14 @@ export function RepoDialog({ initialUrl, onClose }: { initialUrl?: string; onClo
     return () => window.removeEventListener('keydown', h);
   }, [onClose]);
 
-  const call = (path: string, method: string, body?: unknown) =>
-    fetch(path, {
+  const call = async (path: string, method: string, body?: unknown) => {
+    await tokenReady.current; // (pressing Open the moment the dialog appears used to send no token: "missing or wrong session token")
+    return fetch(path, {
       method,
       headers: { 'content-type': 'application/json', 'x-codemap-token': token.current },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
+  };
 
   const start = useCallback(async (link: string, r?: string, s?: string) => {
     setErr(undefined);

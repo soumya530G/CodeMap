@@ -3699,7 +3699,7 @@ test(
     try {
       rmSync('test/.tmp-cap/repos', { recursive: true, force: true });
       mkdirSync('test/.tmp-cap/repos', { recursive: true });
-      const link = localRepo('late-token');
+      const link = localRepo('demo-app'); // (the same repository as the test above, so it reuses that viewer instead of starting a third: only two may run)
       await fresh(`${calls}/?tab=tree`, `document.querySelector('.tnode')`);
       // make the token request slow, like a busy machine
       await b.eval(
@@ -3716,6 +3716,10 @@ test(
         'no token complaint',
       );
       assert.equal(await b.eval(`!!document.querySelector('.repo-job.ready')`), true, 'the download finished');
+      // remove the copy again: an opened repository keeps a viewer running, and only two may be open at once (the next tests need the room)
+      await b.waitFor(`document.querySelector('.repo-recent li')`);
+      await realClick(`document.querySelector('.repo-recent li .linklike')`);
+      await b.waitFor(`!document.querySelector('.repo-recent')`);
     } finally {
       delete process.env.CODEMAP_ALLOW_LOCAL_REPOS;
     }

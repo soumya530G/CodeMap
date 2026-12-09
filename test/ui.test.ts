@@ -787,7 +787,7 @@ test(
 );
 
 test(
-  'Clear all (🧹) works on the page you are on: Files clears the full boxes only, the Map goes back to the top panel only',
+  'Clear all (🧹) works on the page you are on: Files clears the full boxes only, the Map clears everything, and Undo brings it back',
   { skip },
   async () => {
     await fresh(`${deep}/?file=dir:a`, `document.querySelector('.mini')`);
@@ -802,11 +802,16 @@ test(
     await clickChip('sub');
     await b.waitFor(`document.querySelectorAll('.fpanel').length === 2`);
     await b.eval(`new Promise(r => setTimeout(r, 300))`);
-    await b.click('.clear-all'); // on the Map: back to the top panel
-    await b.waitFor(`document.querySelectorAll('.fpanel').length === 1 && ${minis} === 3`);
-    await b.click('.pageswitch button', 'Files');
-    await b.click('.canvas-tools .undo'); // one undo steps back through the Map reset
-    await b.waitFor(`document.querySelector('.pageswitch')`);
+    await b.click('.clear-all'); // on the Map: everything goes
+    await b.waitFor(`document.querySelectorAll('.fpanel').length === 0 && ${minis} === 0`);
+    assert.equal(
+      await b.eval(`document.querySelectorAll('.react-flow__node').length`),
+      0,
+      'nothing is left on the canvas',
+    );
+    await b.waitFor(`document.querySelector('.msg .undo')`); // the way back is on screen
+    await b.click('.msg .undo');
+    await b.waitFor(`document.querySelectorAll('.fpanel').length === 2`); // both folder panels are back
   },
 );
 
@@ -2265,13 +2270,14 @@ test(
     await b.click('nav button', 'Relations');
     await b.waitFor(`document.querySelectorAll('.fpanel').length === 2`);
     assert.match(await b.eval<string>(`document.querySelector('nav button.on').textContent`), /Relations/);
-    // clear: the Map goes back to one panel, and that is what is kept
+    // clear: the Map is emptied, and that is what is kept
     await realClick(`document.querySelector('.vtools .clear-all')`);
-    await b.waitFor(`document.querySelectorAll('.fpanel').length === 1`);
+    await b.waitFor(`document.querySelectorAll('.fpanel').length === 0`);
     await b.eval(`new Promise(r => setTimeout(r, 1800))`);
     await b.goto(`${deep}/`, `document.querySelector('.tnode')`);
     await b.click('nav button', 'Relations');
-    await b.waitFor(`document.querySelectorAll('.fpanel').length === 1`);
+    await b.eval(`new Promise(r => setTimeout(r, 1200))`);
+    assert.equal(await b.eval(`document.querySelectorAll('.fpanel').length`), 0, 'still cleared after a reload');
   },
 );
 
@@ -2380,6 +2386,19 @@ test(
   },
 );
 
+/** Wait for the download in the Git dialog to finish (ready or failed). On a timeout, say what the page showed and which git ran, so a failure on another machine can be understood from its log. */
+async function waitForRepoJob() {
+  try {
+    await b.waitFor(`document.querySelector('.repo-dialog .repo-job.ready, .repo-dialog .repo-job.error')`, 30000);
+  } catch (e) {
+    const shown = await b
+      .eval<string>(`document.querySelector('.repo-dialog')?.innerText ?? '(no dialog)'`)
+      .catch(() => '(page not reachable)');
+    const gitVersion = execFileSync('git', ['--version'], { encoding: 'utf8' }).trim();
+    throw new Error(`${(e as Error).message}\n  ${gitVersion}\n  the dialog showed:\n${shown}`);
+  }
+}
+
 /** A small repository with a symlink and a secret file in it, as a bare repo to fetch over file:// (tests only). */
 function localRepo(name: string): string {
   const root = resolve('test/.tmp-cap/repos'),
@@ -2462,7 +2481,7 @@ test(
       await b.waitFor(`document.querySelector('.repo-dialog .repo-url')`);
       await b.type('.repo-url', link);
       await b.eval(`document.querySelector('.repo-go').click()`);
-      await b.waitFor(`document.querySelector('.repo-dialog .repo-job.ready, .repo-dialog .repo-job.error')`, 30000);
+      await waitForRepoJob();
       assert.equal(
         await b.eval(`!!document.querySelector('.repo-job.ready')`),
         true,
@@ -2569,6 +2588,96 @@ test(
     await b.waitFor(`document.querySelectorAll('.chg-ring').length === 0`);
     await realClick(`document.querySelector('.chg-overlay input')`);
     await b.waitFor(`document.querySelectorAll('.chg-ring').length === 3`);
+  },
+);
+
+/** Like changeRepo, but the change DELETES files: one inside a folder that stays, and a whole folder with a sub-folder. */
+function removedRepo(): string {
+  const d = resolve('test/.tmp-cap/removed-repo');
+  rmSync(d, { recursive: true, force: true });
+  mkdirSync(d, { recursive: true });
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 't',
+    GIT_AUTHOR_EMAIL: 't@t',
+    GIT_COMMITTER_NAME: 't',
+    GIT_COMMITTER_EMAIL: 't@t',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: d, env, encoding: 'utf8' });
+  const put = (rel: string, text: string) => {
+    mkdirSync(join(d, rel, '..'), { recursive: true });
+    writeFileSync(join(d, rel), text);
+  };
+  git('init', '-q', '-b', 'main');
+  put('app/main.py', 'from lib.util import helper\n\n\ndef run():\n    helper()\n');
+  put('lib/util.py', 'def helper():\n    return 1\n');
+  put('lib/old_util.py', 'def stale():\n    return 2\n');
+  put('legacy/report.py', 'def report():\n    return 3\n');
+  put('legacy/deep/export.py', 'def export():\n    return 4\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'base');
+  git('checkout', '-q', '-b', 'cleanup');
+  git('rm', '-q', '-r', 'legacy', 'lib/old_util.py');
+  git('commit', '-q', '-m', 'remove old code');
+  return d;
+}
+
+test(
+  '🔀 Changes: files a change deleted show in the Tree as faded, italic, dashed ghosts (also a folder that went away, with what was in it); clicking one opens nothing; the overlay switch hides them',
+  { skip },
+  async () => {
+    const { server, port } = await serve(removedRepo(), 0, {}, true);
+    servers.push(server);
+    await fresh(`http://127.0.0.1:${port}/?tab=tree`, `document.querySelector('.tnode')`);
+    assert.equal(await b.eval(`document.querySelectorAll('.tnode.ghost').length`), 0, 'no ghosts until you ask');
+    await realClick(`document.querySelector('button.tab-changes')`);
+    await b.waitFor(`document.querySelector('.changes-panel .chg-table')`, 30000);
+    assert.match(
+      await b.eval<string>(`document.querySelector('.changes-panel').innerText`),
+      /Files\s+0 new · 3 removed/,
+    );
+    const ghosts = () =>
+      b.eval<string[]>(
+        `[...document.querySelectorAll('.tnode.ghost')].map(n => n.querySelector('text.fname, text.dirname').textContent.trim()).sort()`,
+      );
+    // lib stays (so lib/old_util.py is a ghost beside util.py); legacy is gone altogether (a ghost folder, closed at first)
+    await b.waitFor(`document.querySelectorAll('.tnode.ghost').length === 2`);
+    assert.deepEqual(await ghosts(), ['legacy (2)', 'old_util.py']);
+    // look: faded, dashed outline instead of a fill, italic name
+    const look = await b.eval<{ opacity: string; style: string; fill: string }>(
+      `(() => { const n = [...document.querySelectorAll('.tnode.ghost')].find(x => x.querySelector('text').textContent.includes('old_util')); return { opacity: getComputedStyle(n).opacity, style: getComputedStyle(n.querySelector('text.fname')).fontStyle, fill: getComputedStyle(n.querySelector('circle:not(.chg-ring)')).fill }; })()`,
+    );
+    assert.ok(Number(look.opacity) < 0.8, `faded (${look.opacity})`);
+    assert.equal(look.style, 'italic', 'the name is italic, so it reads as not really there');
+    assert.equal(look.fill, 'none', 'an outline, not a filled dot');
+    // the folder opens to show what was in it, all ghosts
+    await b.eval(
+      `[...document.querySelectorAll('.tnode.ghost')].find(n => n.querySelector('text.dirname')?.textContent.includes('legacy')).dispatchEvent(new MouseEvent('click', { bubbles: true }))`,
+    );
+    await b.waitFor(`document.querySelectorAll('.tnode.ghost').length === 4`); // legacy, deep (2), report.py, old_util.py
+    assert.deepEqual(await ghosts(), ['deep (1)', 'legacy', 'old_util.py', 'report.py']);
+    // folders holding a deletion get the change dot, and the real files are not marked as ghosts
+    assert.ok((await b.eval<number>(`document.querySelectorAll('.chg-dot').length`)) >= 1);
+    assert.equal(
+      await b.eval(
+        `[...document.querySelectorAll('.tnode:not(.ghost) text.fname')].map(t => t.textContent).includes('util.py')`,
+      ),
+      true,
+    );
+    // a ghost file is not a way into the Relations view: a click says so and stays on the Tree
+    await b.eval(
+      `[...document.querySelectorAll('.tnode.ghost')].find(n => n.querySelector('text.fname')?.textContent.includes('report')).dispatchEvent(new MouseEvent('click', { bubbles: true }))`,
+    );
+    await b.waitFor(`document.querySelector('.tb-note')`);
+    assert.match(await b.eval<string>(`document.querySelector('.tb-note').textContent`), /removed in this change/);
+    assert.equal(await b.eval(`document.querySelector('.react-flow__node') === null`), true, 'nothing was opened');
+    // the overlay switch hides ghosts like the other colours
+    await realClick(`document.querySelector('.chg-overlay input')`);
+    await b.waitFor(`document.querySelectorAll('.tnode.ghost').length === 0`);
+    await realClick(`document.querySelector('.chg-overlay input')`);
+    await b.waitFor(`document.querySelectorAll('.tnode.ghost').length >= 2`);
   },
 );
 
@@ -3623,7 +3732,7 @@ test(
       await b.waitFor(`document.querySelector('.repo-dialog .repo-url')`);
       await b.type('.repo-url', `${link}#pull/4`);
       await b.eval(`document.querySelector('.repo-go').click()`);
-      await b.waitFor(`document.querySelector('.repo-dialog .repo-job.ready, .repo-dialog .repo-job.error')`, 30000);
+      await waitForRepoJob();
       assert.equal(
         await b.eval(`!!document.querySelector('.repo-job.ready')`),
         true,

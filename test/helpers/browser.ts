@@ -33,12 +33,14 @@ export class Browser {
         '--headless',
         '--no-sandbox',
         '--disable-gpu',
+        '--disable-dev-shm-usage',
         `--remote-debugging-port=${port}`,
         `--user-data-dir=${b.profile}`,
         'about:blank',
       ],
       { stdio: 'ignore' },
     );
+    b.proc.unref(); // a browser that died or hangs must never keep the test run alive on its own
     // If the test run is interrupted (Ctrl+C, a timeout, a crash) the browser must not be left running: snap-packaged Chromium keeps going on its own.
     // (`chromium` can be a wrapper that starts the real browser elsewhere, so stop everything that uses this test profile, not just our child)
     const kill = () => {

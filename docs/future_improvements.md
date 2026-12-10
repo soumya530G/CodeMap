@@ -28,6 +28,10 @@ Ideas parked for later. Not planned, not scheduled.
 - **Fold single-child folder chains** in the Tree: a folder whose only content is another folder (Java's `src/main/java/com/acme`, deep monorepo paths) would show as one node labelled with the whole path. Mostly useful once Java or Kotlin are supported.
 - **Folder view polish**: "open one more level" and "close all" buttons on a folder panel. (The other ideas under this name are done or obsolete: the Map draws no lines any more, and opened folders already come back after a reload.)
 
+## Draggable side panels
+
+- Let people drag the notes and code panels to reorder them (for example code in the middle, notes at the side). Parked: it needs drag handles, drop zones, a saved layout and extra tests, and resizable panels already cover the three-way split. A small "swap sides" button on the notes panel is planned instead.
+
 ## Friendly guide character (mascot)
 
 - A small original guide character for empty states, celebrations and hints. Parked on purpose: add only after the rest of the UI feels warm.

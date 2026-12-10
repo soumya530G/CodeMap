@@ -9,6 +9,7 @@ export interface GlobalPrefs {
   bar?: boolean;
 }
 import type { SavedCanvas } from '../../src/shared/canvas.js';
+import type { SavedNotes } from '../../src/state.js';
 export type { SavedCanvas };
 export interface ProjectState {
   filters?: Record<string, unknown>;
@@ -17,6 +18,7 @@ export interface ProjectState {
   startDismissed?: boolean;
   treePins?: string[];
   canvas?: SavedCanvas | null;
+  notes?: SavedNotes;
 }
 interface Bundle {
   global: GlobalPrefs;

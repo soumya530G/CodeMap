@@ -29,6 +29,54 @@ export interface ProjectState {
   canvas?: SavedCanvas | null; // the Relations canvas, kept across a reload (null: cleared)
   startDismissed?: boolean;
   treePins?: string[]; // folders pinned in the Tree (shown as their own roots)
+  notes?: SavedNotes; // the Notes panel: pages of Markdown, kept per project
+}
+/** The Notes panel: pages of Markdown plus whether it is open and how wide. */
+export interface SavedNotes {
+  pages: { id: string; title: string; text: string }[];
+  active: string;
+  open: boolean;
+  width?: number;
+  side?: 'left' | 'right';
+}
+export const NOTES_MAX_PAGES = 20;
+export const NOTES_MAX_TEXT = 200_000; // characters per page
+export const NOTES_MAX_TOTAL = 1_000_000; // characters per project
+
+export function sanitizeNotes(n: unknown): SavedNotes | string {
+  if (typeof n !== 'object' || n === null || Array.isArray(n)) return 'notes must be an object';
+  const o = n as Record<string, unknown>;
+  if (!Array.isArray(o.pages) || o.pages.length > NOTES_MAX_PAGES)
+    return `notes can have at most ${NOTES_MAX_PAGES} pages`;
+  const pages: SavedNotes['pages'] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  for (const pg of o.pages as unknown[]) {
+    const q = pg as Record<string, unknown>;
+    if (typeof pg !== 'object' || pg === null) return 'a note page must be an object';
+    if (typeof q.id !== 'string' || !/^[\w-]{1,40}$/.test(q.id) || seen.has(q.id))
+      return 'a note page needs a unique short id';
+    if (typeof q.title !== 'string' || q.title.length > 80)
+      return 'a note title must be a string of at most 80 characters';
+    if (typeof q.text !== 'string' || q.text.length > NOTES_MAX_TEXT)
+      return `a note page can hold at most ${NOTES_MAX_TEXT} characters`;
+    total += q.text.length;
+    if (total > NOTES_MAX_TOTAL) return 'the notes are too big in total';
+    seen.add(q.id);
+    pages.push({ id: q.id, title: q.title, text: q.text });
+  }
+  if (typeof o.active !== 'string') return 'notes.active must be a string';
+  if (typeof o.open !== 'boolean') return 'notes.open must be true or false';
+  const out: SavedNotes = { pages, active: seen.has(o.active) ? o.active : (pages[0]?.id ?? ''), open: o.open };
+  if (o.width !== undefined) {
+    if (typeof o.width !== 'number' || !Number.isFinite(o.width)) return 'notes.width must be a number';
+    out.width = Math.round(Math.min(Math.max(o.width, 240), 4000));
+  }
+  if (o.side !== undefined) {
+    if (o.side !== 'left' && o.side !== 'right') return 'notes.side must be "left" or "right"';
+    out.side = o.side;
+  }
+  return out;
 }
 export interface SavedState {
   global: GlobalPrefs;
@@ -101,6 +149,11 @@ export function sanitize(body: unknown): { global: GlobalPrefs; project: Project
       if (typeof c === 'string') return c;
       project.canvas = c;
     }
+  }
+  if ('notes' in p) {
+    const nt = sanitizeNotes(p.notes);
+    if (typeof nt === 'string') return nt;
+    project.notes = nt;
   }
   if ('treePins' in p) {
     const l = strList(p.treePins, 8);

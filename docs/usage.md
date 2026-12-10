@@ -70,6 +70,17 @@ what the analyzer found in that file; **Tidy up** to arrange boxes neatly; PNG e
 
 You can also link straight to a view: `/?file=file:src/app.ts` opens a file in Relations, `/?tab=api` opens the API view.
 
+### Notes
+
+Press the 📝 button (or `Alt+N`) to open a notes panel beside whatever you are looking at. It stays open when you change tabs.
+
+- **Pages:** the ＋ adds one (up to 20), double-click a name to rename it, ✕ deletes it (with a short Undo).
+- **Writing:** Markdown, with buttons for bold, italic, headings, lists, checklists, code and links. **Preview** shows it formatted. It saves as you type.
+- **Files:** 📎 inserts a link to the file you are looking at (`[[path/to/file.py]]`); clicking it in Preview opens that file.
+- **Download:** one page or all pages as a `.md` file.
+- **Layout:** it sits next to the code panel (which stays on the far right); drag its edge to resize, ⇄ moves it to the left side.
+- Notes are saved in your config folder per project, never inside the project.
+
 ## What it understands
 
 | Language                          | Reads                                                                                                                                              | API detection                                                                                                      |

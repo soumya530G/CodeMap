@@ -4075,3 +4075,93 @@ test(
     }
   },
 );
+
+test(
+  '📝 notes: type, preview, pages, download, stay open across tabs and a reload, and sit beside the code drawer',
+  { skip },
+  async () => {
+    await fresh(`${calls}/?tab=tree&start=0`, `document.querySelector('.tnode')`);
+    const saved = async () => (await (await fetch(`${calls}/state`)).json()).project.notes;
+    // open from the round button; nothing is there before
+    assert.equal(await b.eval(`!!document.querySelector('.notes-panel')`), false);
+    await b.click('.dock button.tab-notes');
+    await b.waitFor(`document.querySelector('.notes-panel textarea')`);
+    // typing is saved to the server by itself (no Save button)
+    await b.type('.notes-panel textarea', '# Plan\nsee **bold** and <img src=x onerror=alert(1)> and [[a.py]]');
+    await b.waitFor(`document.querySelector('.notes-panel footer')`);
+    await sleep(700);
+    assert.equal((await saved()).pages[0].text, '# Plan\nsee **bold** and <img src=x onerror=alert(1)> and [[a.py]]');
+    // preview shows it formatted, and the pasted HTML is shown as text, not run
+    await b.click('.notes-seg button', 'Preview');
+    const html = await b.eval(`document.querySelector('.notes-rendered').innerHTML`);
+    assert.match(html, /<h1>Plan<\/h1>/);
+    assert.match(html, /<strong>bold<\/strong>/);
+    assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+    assert.equal(await b.eval(`!!document.querySelector('.notes-rendered img')`), false);
+    // a [[path]] link opens that file in Relations
+    await b.click('.notes-rendered a.note-ref');
+    await b.waitFor(`document.querySelector('.card')`); // the file from the link is open in Relations
+    // the panel is still there on another tab, with the same text
+    await b.click('nav button', 'API');
+    await sleep(300);
+    assert.equal(await b.eval(`!!document.querySelector('.notes-panel')`), true, 'still open on the API tab');
+    // pages: add, rename, delete with undo
+    await b.click('.notes-plus');
+    await b.waitFor(`document.querySelectorAll('.notes-tab').length === 2`);
+    await b.eval(
+      `document.querySelectorAll('.notes-tab button')[2].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`,
+    );
+    await b.waitFor(`document.querySelector('.notes-rename')`);
+    await b.eval(`document.querySelector('.notes-rename').value = 'Ideas'`);
+    await b.eval(`document.querySelector('.notes-rename').blur()`);
+    await b.waitFor(`[...document.querySelectorAll('.notes-tab')].some(t => t.textContent.includes('Ideas'))`);
+    await b.click('.notes-tab button.x', '');
+    await b.waitFor(`document.querySelector('.notes-undo')`);
+    await b.click('.notes-undo button', 'Undo');
+    await b.waitFor(`document.querySelectorAll('.notes-tab').length === 2`);
+    // download: the file holds exactly what was typed (one page each, headings when all pages)
+    await b.eval(
+      `window.__dl = []; URL.createObjectURL = (blob) => (blob.text().then(t => window.__dl.push(t)), 'blob:x'); HTMLAnchorElement.prototype.click = function () {};`,
+    );
+    await b.click('.notes-dl > button');
+    await b.click('.notes-menu button', 'All pages');
+    await b.waitFor(`window.__dl.length === 1`);
+    const md = await b.eval(`window.__dl[0]`);
+    assert.match(
+      md,
+      /^# Notes\n\n# Plan\nsee \*\*bold\*\* and <img src=x onerror=alert\(1\)> and \[\[a\.py\]\]\n\n---\n\n# Ideas\n$/,
+    );
+    // a reload brings everything back: open, same pages, same text
+    await b.goto(`${calls}/?tab=tree&start=0`, `document.querySelector('.notes-panel')`);
+    assert.equal(await b.eval(`document.querySelectorAll('.notes-tab').length`), 2);
+    assert.equal(
+      await b.eval(`document.querySelector('.notes-panel textarea').value`),
+      '# Plan\nsee **bold** and <img src=x onerror=alert(1)> and [[a.py]]',
+      'the restored page was the active one, and its text came back',
+    );
+    // beside the code drawer: notes are right next to it, the drawer is farthest right
+    await b.goto(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+    await b.click('.card .codebtn-head');
+    await b.waitFor(`document.querySelector('.drawer .ln')`);
+    await sleep(400); // (it slides in first)
+    const g = await b.eval(
+      `(() => { const n = document.querySelector('.notes-panel').getBoundingClientRect(), d = document.querySelector('.drawer').getBoundingClientRect(); return { nr: n.right, dl: d.left, dr: d.right, w: innerWidth }; })()`,
+    );
+    assert.ok(Math.abs(g.nr - g.dl) < 2, `notes end where the drawer starts (${g.nr} vs ${g.dl})`);
+    assert.ok(g.dr >= g.w - 2, 'the drawer is farthest right');
+    // swap sides, then close with Alt+N
+    await b.click('.nbtn', '⇄');
+    await b.waitFor(`document.querySelector('.notes-panel.side-left')`);
+    assert.ok((await saved()).side === 'left' || (await sleep(500), (await saved()).side === 'left'));
+    await b.send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: 'n',
+      code: 'KeyN',
+      modifiers: 1,
+      windowsVirtualKeyCode: 78,
+    });
+    await b.waitFor(`!document.querySelector('.notes-panel')`);
+    await sleep(500);
+    assert.equal((await saved()).open, false);
+  },
+);

@@ -10,6 +10,8 @@ import aiImg from './icons-img/ai.png';
 import diffImg from './icons-img/diff.png';
 import gitImg from './icons-img/git.png';
 import { Bottle } from './Bottle';
+import { NotesPanel, newNotes } from './NotesPanel';
+import type { SavedNotes } from '../../src/state.js';
 import { ChangesPanel } from './ChangesPanel';
 import { ChangesContext, NO_CHANGES, marksOf, type ChangesState } from './changes';
 import { SearchBox } from './SearchBox';
@@ -276,6 +278,31 @@ function AppInner() {
     go({ focus: { id, sym, nonce: Date.now() }, tab: 'relations' });
   };
   const openFolder = (id: string) => go({ focus: { id, nonce: Date.now() }, tab: 'relations' }); // a folder: all its files as small boxes in Relations
+
+  // Notes: pages of Markdown beside the current tab, kept per project and open until you close them
+  const [notes, setNotesState] = useState<SavedNotes | undefined>(() => getProject('notes'));
+  const setNotes = (n: SavedNotes) => {
+    setNotesState(n);
+    setProject({ notes: n });
+  };
+  const toggleNotes = () => setNotes(notes ? { ...notes, open: !notes.open } : newNotes());
+  const toggleNotesRef = useRef(toggleNotes);
+  toggleNotesRef.current = toggleNotes;
+  useEffect(() => {
+    const h = (e: globalThis.KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyN') {
+        e.preventDefault();
+        toggleNotesRef.current();
+      }
+    };
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  }, []);
+  const openPath = (path: string) => {
+    const f = idx && [...idx.byId.values()].find((n) => n.kind === 'file' && n.path === path);
+    if (f) openFile(f.id);
+    else setToast({ id: Date.now(), text: `"${path}" is not in this project (any more).` });
+  };
 
   const [changesOpen, setChangesOpen] = useState(false); // the 🔀 Changes panel
   const [changes, setChanges] = useState<ChangesState>({ status: 'idle' });
@@ -550,7 +577,12 @@ function AppInner() {
                 </button>
               </nav>
             </header>
-            <main>
+            <main
+              className={notes?.open ? `notes-open notes-${notes.side ?? 'right'}` : undefined}
+              style={
+                notes?.open && notes.width ? ({ '--notes-w': `${notes.width}px` } as React.CSSProperties) : undefined
+              }
+            >
               {err && (
                 <div className="msg">
                   <span className="big">😕</span>
@@ -676,7 +708,26 @@ function AppInner() {
                   canBack={canBack}
                 />
               )}
+              {idx && notes?.open && (
+                <NotesPanel
+                  idx={idx}
+                  notes={notes}
+                  onChange={setNotes}
+                  current={lastFocus.current ? idx.byId.get(lastFocus.current.id)?.path : undefined}
+                  onOpenPath={openPath}
+                />
+              )}
               <div className="dock">
+                {idx && (
+                  <button
+                    className={`tab-notes ${notes?.open ? 'on' : ''}`}
+                    onClick={toggleNotes}
+                    title="Notes (Alt+N)"
+                    aria-label="Notes"
+                  >
+                    📝
+                  </button>
+                )}
                 {idx && (
                   <button
                     className={`tab-ai ${aiOpen ? 'on' : ''}`}

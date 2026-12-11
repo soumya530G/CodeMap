@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { colorOf, type Index } from './data';
 import { highlightLines } from './highlight';
 import { buildItems, search } from './search';
+import { useCodeTabs, keyOf } from './codetabs';
+import { MapIcon } from './icons';
 
 /** What to show: a symbol (or a whole file), and optionally the place that uses it. */
 export interface CodeInfo {
@@ -191,6 +193,100 @@ function PathPicker({ idx, onPick, onCancel }: { idx: Index; onPick: (id: string
   );
 }
 
+/** The open files as tabs, with a ＋ to open another one (search by name) and 🗺 to show the active one on the map. */
+function TabStrip({ idx }: { idx: Index }) {
+  const ct = useCodeTabs();
+  const [adding, setAdding] = useState(false);
+  const [note, setNote] = useState('');
+  const items = useMemo(() => buildItems(idx.g).filter((i) => i.kind === 'symbol' || i.kind === 'file'), [idx]);
+  const [q, setQ] = useState('');
+  const hits = useMemo(() => search(items, q, 8), [items, q]);
+  const label = (t: { fileId: string; symbolId?: string }) => {
+    const n = idx.byId.get(t.symbolId ?? t.fileId);
+    return n?.name ?? t.fileId;
+  };
+  const pick = (id: string) => {
+    const n = idx.byId.get(id);
+    if (!n?.path) return;
+    const info = n.kind === 'symbol' ? { fileId: `file:${n.path}`, symbolId: n.id } : { fileId: n.id };
+    if (ct.addTab(info)) {
+      setAdding(false);
+      setQ('');
+      setNote('');
+    } else
+      setNote(
+        `${ct.max} files is the most${ct.max === 2 ? ' while Notes is open' : ''}. Close a tab${ct.max === 2 ? ' or Notes' : ''} to open more.`,
+      );
+  };
+  return (
+    <div className="ctabs" role="tablist">
+      {ct.tabs.map((t, i) => (
+        <span
+          key={keyOf(t)}
+          className={`ctab ${i === ct.active ? 'on' : ''}`}
+          role="tab"
+          aria-selected={i === ct.active}
+        >
+          <button onClick={() => ct.activate(i)} title={idx.byId.get(t.fileId)?.path}>
+            {label(t)}
+          </button>
+          <button className="x" onClick={() => ct.closeTab(i)} aria-label={`Close ${label(t)}`} title="Close">
+            ✕
+          </button>
+        </span>
+      ))}
+      <button
+        className="cplus"
+        onClick={() => {
+          setAdding(!adding);
+          setNote('');
+        }}
+        aria-label="Open another file"
+        title="Open another file here"
+      >
+        ＋
+      </button>
+      <button
+        className="cmap"
+        onClick={() => ct.code && ct.showOnMap(ct.code.fileId)}
+        aria-label="Show this file on the map"
+        title="Show this file on the map"
+      >
+        <MapIcon />
+      </button>
+      {adding && (
+        <div className="cpick">
+          <input
+            autoFocus
+            value={q}
+            placeholder="Find a file or function…"
+            onChange={(e) => (setQ(e.target.value), setNote(''))}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && hits[0]) pick(hits[0].id);
+              else if (e.key === 'Escape') {
+                e.stopPropagation();
+                setAdding(false);
+              }
+            }}
+          />
+          {q.trim() && (
+            <div className="picker-hits">
+              {hits.length === 0 && <div className="none">Nothing matches “{q}”.</div>}
+              {hits.map((h) => (
+                <div key={h.id} className="phit" onMouseDown={() => pick(h.id)}>
+                  <b>{h.label}</b>
+                  <small>{h.sub}</small>
+                </div>
+              ))}
+            </div>
+          )}
+          {note && <div className="clim">{note}</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function CodeDrawer({
   idx,
   info,
@@ -204,6 +300,8 @@ export function CodeDrawer({
   onBlast?: (id: string) => void;
   onPath?: (from: string, to: string) => void;
 }) {
+  const ct = useCodeTabs();
+  const closeOne = ct.tabs.length ? () => ct.closeTab(ct.active) : onClose;
   const [picking, setPicking] = useState(false);
   // the panel's width: drag its left edge, or ⤢ for a wide one (remembered in this browser; double-click the edge to put it back)
   const MIN_W = 360,
@@ -272,11 +370,11 @@ export function CodeDrawer({
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !/^(INPUT|TEXTAREA)$/.test((e.target as HTMLElement)?.tagName)) onClose();
+      if (e.key === 'Escape' && !/^(INPUT|TEXTAREA)$/.test((e.target as HTMLElement)?.tagName)) closeOne();
     };
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
-  }, [onClose]);
+  }, [closeOne]);
   useEffect(() => {
     setWhole(false);
     setPicking(false);
@@ -318,6 +416,7 @@ export function CodeDrawer({
           }
         }}
       />
+      <TabStrip idx={idx} />
       <header>
         <div className="dt">
           <span className="dot" style={{ background: colorOf(file) }} />
@@ -332,7 +431,7 @@ export function CodeDrawer({
         >
           {isWide ? '⤡' : '⤢'}
         </button>
-        <button className="start-x" onClick={onClose} title="Close (Esc)">
+        <button className="start-x" onClick={closeOne} title="Close (Esc)">
           ✕
         </button>
         <div className="dw" title={file.path}>

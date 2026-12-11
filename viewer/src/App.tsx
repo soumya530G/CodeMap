@@ -9,8 +9,11 @@ import { RepoDialog } from './RepoDialog';
 import aiImg from './icons-img/ai.png';
 import diffImg from './icons-img/diff.png';
 import gitImg from './icons-img/git.png';
+import notesImg from './icons-img/notes.png';
+import cowImg from './icons-img/cow.png';
 import { Bottle } from './Bottle';
 import { NotesPanel, newNotes } from './NotesPanel';
+import { CodeTabsContext, useCodeTabsState } from './codetabs';
 import type { SavedNotes } from '../../src/state.js';
 import { ChangesPanel } from './ChangesPanel';
 import { ChangesContext, NO_CHANGES, marksOf, type ChangesState } from './changes';
@@ -128,15 +131,39 @@ function AppInner() {
     saveFilters(f);
   };
 
-  const load = (refresh = false) =>
+  /** Read the project. Returns what a Sync found ([new, removed, edited] files), undefined for a plain load, or null if it failed. */
+  const load = (refresh = false): Promise<[number, number, number] | undefined | null> =>
     fetch(refresh ? '/graph.json?refresh=1' : '/graph.json')
       .then(async (r) => {
         const j = await r.json().catch(() => ({ error: `server returned non-JSON (HTTP ${r.status})` }));
         if (j.error) throw new Error(j.error);
         setErr(undefined);
         setGraph(j);
+        const h = r.headers.get('x-codemap-synced')?.split(',').map(Number);
+        return h?.length === 3 && h.every(Number.isFinite) ? (h as [number, number, number]) : undefined;
       })
-      .catch((e) => setErr(String(e.message ?? e)));
+      .catch((e) => {
+        setErr(String(e.message ?? e));
+        return null;
+      });
+  // the Sync button says what it is doing: it spins, then a small bubble says what it found
+  const [sync, setSync] = useState<{ busy?: boolean; text?: string }>({});
+  const syncTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(syncTimer.current), []);
+  const syncNow = async () => {
+    if (sync.busy) return;
+    clearTimeout(syncTimer.current);
+    setSync({ busy: true });
+    const [found] = await Promise.all([load(true), new Promise((r) => setTimeout(r, 600))]); // (long enough to see it spin)
+    const text =
+      found === null
+        ? "😕 Couldn't sync. Is codemap still running?"
+        : !found || found.every((n) => n === 0)
+          ? '🐮 Already up to date!'
+          : `🐮 Synced! ${[found[0] && `${found[0]} new`, found[2] && `${found[2]} edited`, found[1] && `${found[1]} removed`].filter(Boolean).join(' · ')}`;
+    setSync({ text });
+    syncTimer.current = setTimeout(() => setSync({}), 3500);
+  };
   useEffect(() => {
     load();
   }, []);
@@ -303,6 +330,12 @@ function AppInner() {
     if (f) openFile(f.id);
     else setToast({ id: Date.now(), text: `"${path}" is not in this project (any more).` });
   };
+
+  const codeTabs = useCodeTabsState(
+    (id) => !!idx?.byId.has(id),
+    !!notes?.open,
+    (id) => openFile(id),
+  );
 
   const [changesOpen, setChangesOpen] = useState(false); // the 🔀 Changes panel
   const [changes, setChanges] = useState<ChangesState>({ status: 'idle' });
@@ -471,295 +504,308 @@ function AppInner() {
     <ColorModeContext.Provider value={colorMode}>
       <FiltersContext.Provider value={filters}>
         <ChangesContext.Provider value={changeMarks}>
-          <div className="app">
-            <header>
-              <h1
-                className={idx ? 'home-link' : ''}
-                {...(idx
-                  ? {
-                      role: 'button',
-                      tabIndex: 0,
-                      title: 'Home',
-                      'aria-label': 'CodeMap: back to the home screen',
-                      onClick: showStart,
-                      onKeyDown: (e: KeyboardEvent) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          showStart();
-                        }
-                      },
-                    }
-                  : {})}
-              >
-                <span className="logo" onClick={sayMoo}>
-                  🐮
-                </span>{' '}
-                CodeMap
-                {moo && (
-                  <span className="moo" role="status" key={mooCount.current}>
-                    {moo}
-                  </span>
-                )}
-              </h1>
-              {idx && <SearchBox idx={idx} onPick={onPick} onAsk={onAsk} onFolder={openFolder} />}
-              {progress && progress.total > 0 && (
-                <div
-                  className="prog"
-                  title={
-                    repo
-                      ? `${repo.display}${repo.ref ? ` @ ${repo.ref}` : ''}${repo.subdir ? ` / ${repo.subdir}` : ''}\ncommit ${repo.commit.slice(0, 8)}, fetched ${new Date(repo.fetchedAt).toLocaleString()}\nA downloaded copy: Sync fetches the latest.\nYou've opened ${doneCount} out of ${progress.total} files`
-                      : `You've opened ${doneCount} out of ${progress.total} files`
-                  }
+          <CodeTabsContext.Provider value={codeTabs}>
+            <div className="app">
+              <header>
+                <h1
+                  className={idx ? 'home-link' : ''}
+                  {...(idx
+                    ? {
+                        role: 'button',
+                        tabIndex: 0,
+                        title: 'Home',
+                        'aria-label': 'CodeMap: back to the home screen',
+                        onClick: showStart,
+                        onKeyDown: (e: KeyboardEvent) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            showStart();
+                          }
+                        },
+                      }
+                    : {})}
                 >
-                  <span className="pname">{repo ? `🌐 ${repo.display}` : graph?.root}</span>
-                  <span className="bar">
-                    <i style={{ width: `${(100 * doneCount) / progress.total}%` }} />
-                  </span>
-                  <span className="num">
-                    {doneCount} / {progress.total}
-                  </span>
-                  <Bottle done={doneCount} total={progress.total} />
-                </div>
-              )}
-              <nav>
-                {idx && (
-                  <button onClick={showStart} title="Home" aria-label="Home">
-                    🏠
-                  </button>
-                )}
-                <button
-                  className={`tab-tree ${tab === 'tree' ? 'on' : ''}`}
-                  onClick={() => go({ tab: 'tree' })}
-                  aria-label="Tree"
-                  title="Tree: your project's folders and files"
-                >
-                  🌳
-                </button>
-                <button
-                  className={`tab-relations ${tab === 'relations' ? 'on' : ''}`}
-                  onClick={() => go({ tab: 'relations' })}
-                  title="How files use each other"
-                >
-                  🔗 Relations
-                </button>
-                <button
-                  className={`tab-api ${tab === 'api' ? 'on' : ''}`}
-                  onClick={() => go({ tab: 'api' })}
-                  title="Who calls which server endpoint"
-                >
-                  🌐 API
-                </button>
-                <span className="sep" />
-                {idx && <FilterPanel tab={tab} idx={idx} set={setFilters} density={density} setDensity={setDensity} />}
-                <button
-                  className="colour-btn"
-                  data-mode={colorMode}
-                  aria-label="Colours"
-                  onClick={() => {
-                    const m = colorMode === 'type' ? 'file' : 'type';
-                    setGlobal({ colorMode: m });
-                    setMode(m);
-                  }}
-                  title="Change color"
-                >
-                  🎨
-                </button>
-                <button onClick={exportPng} disabled={busy || !idx} title="Capture">
-                  {busy ? '…' : '📷'}
-                </button>
-                <button
-                  className="sync-btn"
-                  onClick={() => load(true)}
-                  aria-label="Sync latest code"
-                  title="Sync latest code"
-                >
-                  <SyncIcon />
-                </button>
-              </nav>
-            </header>
-            <main
-              className={notes?.open ? `notes-open notes-${notes.side ?? 'right'}` : undefined}
-              style={
-                notes?.open && notes.width ? ({ '--notes-w': `${notes.width}px` } as React.CSSProperties) : undefined
-              }
-            >
-              {err && (
-                <div className="msg">
-                  <span className="big">😕</span>
-                  {err.startsWith('PNG') ? (
-                    err
-                  ) : (
-                    <>
-                      <b>Couldn't read your project.</b>
-                      <br />
-                      {err}
-                      <br />
-                      Is the CodeMap server still running in your terminal? If so, press the Sync latest code button
-                      again.
-                    </>
+                  <span className="logo" onClick={sayMoo}>
+                    <img src={cowImg} alt="" />
+                  </span>{' '}
+                  CodeMap
+                  {moo && (
+                    <span className="moo" role="status" key={mooCount.current}>
+                      {moo}
+                    </span>
                   )}
+                </h1>
+                {idx && <SearchBox idx={idx} onPick={onPick} onAsk={onAsk} onFolder={openFolder} />}
+                {progress && progress.total > 0 && (
+                  <div
+                    className="prog"
+                    title={
+                      repo
+                        ? `${repo.display}${repo.ref ? ` @ ${repo.ref}` : ''}${repo.subdir ? ` / ${repo.subdir}` : ''}\ncommit ${repo.commit.slice(0, 8)}, fetched ${new Date(repo.fetchedAt).toLocaleString()}\nA downloaded copy: Sync fetches the latest.\nYou've opened ${doneCount} out of ${progress.total} files`
+                        : `You've opened ${doneCount} out of ${progress.total} files`
+                    }
+                  >
+                    <span className="pname">{repo ? `🌐 ${repo.display}` : graph?.root}</span>
+                    <span className="bar">
+                      <i style={{ width: `${(100 * doneCount) / progress.total}%` }} />
+                    </span>
+                    <span className="num">
+                      {doneCount} / {progress.total}
+                    </span>
+                    <Bottle done={doneCount} total={progress.total} />
+                  </div>
+                )}
+                <nav>
+                  {idx && (
+                    <button onClick={showStart} title="Home" aria-label="Home">
+                      🏠
+                    </button>
+                  )}
+                  <button
+                    className={`tab-tree ${tab === 'tree' ? 'on' : ''}`}
+                    onClick={() => go({ tab: 'tree' })}
+                    aria-label="Tree"
+                    title="Tree: your project's folders and files"
+                  >
+                    🌳
+                  </button>
+                  <button
+                    className={`tab-relations ${tab === 'relations' ? 'on' : ''}`}
+                    onClick={() => go({ tab: 'relations' })}
+                    title="How files use each other"
+                  >
+                    🔗 Relations
+                  </button>
+                  <button
+                    className={`tab-api ${tab === 'api' ? 'on' : ''}`}
+                    onClick={() => go({ tab: 'api' })}
+                    title="Who calls which server endpoint"
+                  >
+                    🌐 API
+                  </button>
+                  <span className="sep" />
+                  {idx && (
+                    <FilterPanel tab={tab} idx={idx} set={setFilters} density={density} setDensity={setDensity} />
+                  )}
+                  <button
+                    className="colour-btn"
+                    data-mode={colorMode}
+                    aria-label="Colours"
+                    onClick={() => {
+                      const m = colorMode === 'type' ? 'file' : 'type';
+                      setGlobal({ colorMode: m });
+                      setMode(m);
+                    }}
+                    title="Change color"
+                  >
+                    🎨
+                  </button>
+                  <button onClick={exportPng} disabled={busy || !idx} title="Capture">
+                    {busy ? '…' : '📷'}
+                  </button>
+                  <span className="sync-wrap">
+                    <button
+                      className={`sync-btn ${sync.busy ? 'spin' : ''}`}
+                      onClick={syncNow}
+                      disabled={sync.busy}
+                      aria-busy={sync.busy}
+                      aria-label="Sync latest code"
+                      title={sync.busy ? 'Syncing…' : 'Sync latest code'}
+                    >
+                      <SyncIcon />
+                    </button>
+                    {(sync.busy || sync.text) && (
+                      <span className="sync-note" role="status">
+                        {sync.busy ? 'Syncing…' : sync.text}
+                      </span>
+                    )}
+                  </span>
+                </nav>
+              </header>
+              <main
+                className={notes?.open ? `notes-open notes-${notes.side ?? 'right'}` : undefined}
+                style={
+                  notes?.open && notes.width ? ({ '--notes-w': `${notes.width}px` } as React.CSSProperties) : undefined
+                }
+              >
+                {err && (
+                  <div className="msg">
+                    <span className="big">😕</span>
+                    {err.startsWith('PNG') ? (
+                      err
+                    ) : (
+                      <>
+                        <b>Couldn't read your project.</b>
+                        <br />
+                        {err}
+                        <br />
+                        Is the CodeMap server still running in your terminal? If so, press the Sync latest code button
+                        again.
+                      </>
+                    )}
+                  </div>
+                )}
+                {!idx && !err && (
+                  <div className="msg boot">
+                    <span className="big">🔍</span>
+                    <b>Reading your project…</b>
+                    <br />
+                    Big projects can take a little while the first time.
+                  </div>
+                )}
+                {idx && tab === 'tree' && (
+                  <TreeView
+                    idx={idx}
+                    onOpenFile={(id) => openFile(id)}
+                    onOpenFolder={openFolder}
+                    reveal={reveal}
+                    explored={explored}
+                    progress={progress}
+                  />
+                )}
+                {idx && overview && tab === 'tree' && startOpen && (
+                  <StartPanel
+                    o={overview}
+                    onClose={closeStart}
+                    explored={doneCount}
+                    total={progress?.total ?? 0}
+                    onReset={resetProgress}
+                    onOpenFile={(id) => {
+                      closeStart();
+                      openFile(id);
+                    }}
+                    onApi={() => {
+                      closeStart();
+                      go({ tab: 'api' });
+                    }}
+                    onCommand={(word) => {
+                      closeStart();
+                      setTimeout(() => window.dispatchEvent(new CustomEvent('codemap:search', { detail: word })), 50);
+                    }}
+                    onAi={() => showPanel('ai')}
+                    onOpenRepo={() => showPanel('git')}
+                    onDiff={() => showPanel('diff')}
+                  />
+                )}
+                {idx && changesOpen && (
+                  <ChangesPanel
+                    pr={repo?.pr ? `${repo.pr.kind === 'pull' ? 'PR #' : 'MR !'}${repo.pr.number}` : undefined}
+                    state={changes}
+                    base={changesBase}
+                    setBase={(b) => {
+                      setChangesBase(b);
+                      loadChanges(b);
+                    }}
+                    overlay={overlay}
+                    setOverlay={setOverlay}
+                    reload={() => loadChanges(changesBase, true)}
+                    onClose={() => setChangesOpen(false)}
+                    onOpenFile={(id, sym) => {
+                      keepPanels.current = true;
+                      openFile(id, sym);
+                    }}
+                    onBlast={(id) => {
+                      keepPanels.current = true;
+                      askImpact({ kind: 'blast', target: id });
+                    }}
+                  />
+                )}
+                {idx && aiOpen && <AiPanel onClose={() => setAiOpen(false)} />}
+                {repoOpen && (
+                  <RepoDialog
+                    key={repoOpen.url ?? 'blank'}
+                    initialUrl={repoOpen.url}
+                    onClose={() => setRepoOpen(undefined)}
+                  />
+                )}
+                {idx && tab === 'api' && (
+                  <ApiView
+                    idx={viewIdx!}
+                    onOpenFile={(id) => openFile(id)}
+                    highlight={apiHl}
+                    onBlast={(id) => askImpact({ kind: 'blast', target: id })}
+                    onPath={(from, to) => askImpact({ kind: 'path', from, to })}
+                  />
+                )}
+                {idx && tab !== 'relations' && canBack && (
+                  <button
+                    className="tool back floating-back"
+                    onClick={() => history.back()}
+                    aria-label="Back"
+                    title="Back to where you were (Alt+←)"
+                  >
+                    <BackIcon />
+                  </button>
+                )}
+                {idx && tab === 'relations' && (
+                  <RelationsView
+                    idx={viewIdx!}
+                    focus={focus}
+                    onStart={showStart}
+                    onExplore={markExplored}
+                    store={canvasStore}
+                    restore={restore}
+                    onPersist={(c) => setProject({ canvas: c })}
+                    typed={typed}
+                    onTyped={() => setTyped(undefined)}
+                    onBack={() => history.back()}
+                    onTree={() => go({ tab: 'tree' })}
+                    canBack={canBack}
+                  />
+                )}
+                {idx && notes?.open && (
+                  <NotesPanel
+                    idx={idx}
+                    notes={notes}
+                    onChange={setNotes}
+                    current={lastFocus.current ? idx.byId.get(lastFocus.current.id)?.path : undefined}
+                    onOpenPath={openPath}
+                  />
+                )}
+                <div className="dock">
+                  {idx && (
+                    <button
+                      className={`tab-notes ${notes?.open ? 'on' : ''}`}
+                      onClick={toggleNotes}
+                      title="Notes (Alt+N)"
+                      aria-label="Notes"
+                    >
+                      <img src={notesImg} alt="" />
+                    </button>
+                  )}
+                  {idx && (
+                    <button
+                      className={`tab-ai ${aiOpen ? 'on' : ''}`}
+                      onClick={() => showPanel(aiOpen ? null : 'ai')}
+                      title="Plug in AI"
+                      aria-label="AI"
+                    >
+                      <img src={aiImg} alt="" />
+                    </button>
+                  )}
+                  {idx && (
+                    <button
+                      className={`tab-changes ${changesOpen ? 'on' : ''}`}
+                      onClick={() => showPanel(changesOpen ? null : 'diff')}
+                      title="Compare changes"
+                      aria-label="Diff"
+                    >
+                      <img src={diffImg} alt="" />
+                    </button>
+                  )}
+                  <button
+                    className={`tab-open ${repoOpen ? 'on' : ''}`}
+                    onClick={() => showPanel(repoOpen ? null : 'git')}
+                    title="Link a repo"
+                    aria-label="Git"
+                  >
+                    <img src={gitImg} alt="" />
+                  </button>
                 </div>
-              )}
-              {!idx && !err && (
-                <div className="msg boot">
-                  <span className="big">🔍</span>
-                  <b>Reading your project…</b>
-                  <br />
-                  Big projects can take a little while the first time.
-                </div>
-              )}
-              {idx && tab === 'tree' && (
-                <TreeView
-                  idx={idx}
-                  onOpenFile={(id) => openFile(id)}
-                  onOpenFolder={openFolder}
-                  reveal={reveal}
-                  explored={explored}
-                  progress={progress}
-                />
-              )}
-              {idx && overview && tab === 'tree' && startOpen && (
-                <StartPanel
-                  o={overview}
-                  onClose={closeStart}
-                  explored={doneCount}
-                  total={progress?.total ?? 0}
-                  onReset={resetProgress}
-                  onOpenFile={(id) => {
-                    closeStart();
-                    openFile(id);
-                  }}
-                  onApi={() => {
-                    closeStart();
-                    go({ tab: 'api' });
-                  }}
-                  onCommand={(word) => {
-                    closeStart();
-                    setTimeout(() => window.dispatchEvent(new CustomEvent('codemap:search', { detail: word })), 50);
-                  }}
-                  onAi={() => showPanel('ai')}
-                  onOpenRepo={() => showPanel('git')}
-                  onDiff={() => showPanel('diff')}
-                />
-              )}
-              {idx && changesOpen && (
-                <ChangesPanel
-                  pr={repo?.pr ? `${repo.pr.kind === 'pull' ? 'PR #' : 'MR !'}${repo.pr.number}` : undefined}
-                  state={changes}
-                  base={changesBase}
-                  setBase={(b) => {
-                    setChangesBase(b);
-                    loadChanges(b);
-                  }}
-                  overlay={overlay}
-                  setOverlay={setOverlay}
-                  reload={() => loadChanges(changesBase, true)}
-                  onClose={() => setChangesOpen(false)}
-                  onOpenFile={(id, sym) => {
-                    keepPanels.current = true;
-                    openFile(id, sym);
-                  }}
-                  onBlast={(id) => {
-                    keepPanels.current = true;
-                    askImpact({ kind: 'blast', target: id });
-                  }}
-                />
-              )}
-              {idx && aiOpen && <AiPanel onClose={() => setAiOpen(false)} />}
-              {repoOpen && (
-                <RepoDialog
-                  key={repoOpen.url ?? 'blank'}
-                  initialUrl={repoOpen.url}
-                  onClose={() => setRepoOpen(undefined)}
-                />
-              )}
-              {idx && tab === 'api' && (
-                <ApiView
-                  idx={viewIdx!}
-                  onOpenFile={(id) => openFile(id)}
-                  highlight={apiHl}
-                  onBlast={(id) => askImpact({ kind: 'blast', target: id })}
-                  onPath={(from, to) => askImpact({ kind: 'path', from, to })}
-                />
-              )}
-              {idx && tab !== 'relations' && canBack && (
-                <button
-                  className="tool back floating-back"
-                  onClick={() => history.back()}
-                  aria-label="Back"
-                  title="Back to where you were (Alt+←)"
-                >
-                  <BackIcon />
-                </button>
-              )}
-              {idx && tab === 'relations' && (
-                <RelationsView
-                  idx={viewIdx!}
-                  focus={focus}
-                  onStart={showStart}
-                  onExplore={markExplored}
-                  store={canvasStore}
-                  restore={restore}
-                  onPersist={(c) => setProject({ canvas: c })}
-                  typed={typed}
-                  onTyped={() => setTyped(undefined)}
-                  onBack={() => history.back()}
-                  onTree={() => go({ tab: 'tree' })}
-                  canBack={canBack}
-                />
-              )}
-              {idx && notes?.open && (
-                <NotesPanel
-                  idx={idx}
-                  notes={notes}
-                  onChange={setNotes}
-                  current={lastFocus.current ? idx.byId.get(lastFocus.current.id)?.path : undefined}
-                  onOpenPath={openPath}
-                />
-              )}
-              <div className="dock">
-                {idx && (
-                  <button
-                    className={`tab-notes ${notes?.open ? 'on' : ''}`}
-                    onClick={toggleNotes}
-                    title="Notes (Alt+N)"
-                    aria-label="Notes"
-                  >
-                    📝
-                  </button>
-                )}
-                {idx && (
-                  <button
-                    className={`tab-ai ${aiOpen ? 'on' : ''}`}
-                    onClick={() => showPanel(aiOpen ? null : 'ai')}
-                    title="Plug in AI"
-                    aria-label="AI"
-                  >
-                    <img src={aiImg} alt="" />
-                  </button>
-                )}
-                {idx && (
-                  <button
-                    className={`tab-changes ${changesOpen ? 'on' : ''}`}
-                    onClick={() => showPanel(changesOpen ? null : 'diff')}
-                    title="Compare changes"
-                    aria-label="Diff"
-                  >
-                    <img src={diffImg} alt="" />
-                  </button>
-                )}
-                <button
-                  className={`tab-open ${repoOpen ? 'on' : ''}`}
-                  onClick={() => showPanel(repoOpen ? null : 'git')}
-                  title="Link a repo"
-                  aria-label="Git"
-                >
-                  <img src={gitImg} alt="" />
-                </button>
-              </div>
-            </main>
-            {toast && <Toast msg={toast} onDone={() => setToast(undefined)} />}
-          </div>
+              </main>
+              {toast && <Toast msg={toast} onDone={() => setToast(undefined)} />}
+            </div>
+          </CodeTabsContext.Provider>
         </ChangesContext.Provider>
       </FiltersContext.Provider>
     </ColorModeContext.Provider>

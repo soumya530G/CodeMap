@@ -40,7 +40,7 @@ Install once, not per project: nothing is installed into, or written to, your pr
 - **Several projects at once** (say, two VS Code windows): run `codemap` in each folder. Each gets its own port and browser tab, and ports never clash: it tries the port the project used last time (else 4173), then asks your operating system for any free one.
 - **Already running?** Running `codemap` again in a project that is being served just opens the running one.
 - **Your own port:** `codemap -p 5000`. An explicit port is respected exactly: if it is busy you get an error, not a surprise.
-- **Fresh code:** press **Sync latest code** (the two circling arrows, top right), or just reload the page. Only files that changed are read again, and if nothing changed the page loads at once.
+- **Fresh code:** press **Sync latest code** (the two circling arrows, top right), or just reload the page. Only files that changed are read again, and if nothing changed the page loads at once. The button spins while it works, then a small bubble says "Already up to date" or how many files are new, edited and removed.
 - **Big projects start faster the second time.** What was read from each file is kept in `~/.config/codemap/parse/` (never inside your project; safe to delete). On a 5,000-file project: about 53 s the first time, about 7 s after a restart, about 1 s for a reload.
 
 <details>

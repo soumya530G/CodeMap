@@ -6,29 +6,76 @@ import { configHome, projectId } from './state.js';
 import { serve } from './serve.js';
 import type { Options } from './analyzer/analyze.js';
 
-/** The OS command that opens a URL in the default browser. */
-export function openCommand(platform: NodeJS.Platform, url: string): { cmd: string; args: string[] } {
+/** Split a command line into words (no shell: quotes group words, nothing is expanded). */
+export function splitCommand(line: string): string[] {
+  const out: string[] = [];
+  let cur = '',
+    quote = '',
+    has = false;
+  for (const ch of line) {
+    if (quote) {
+      if (ch === quote) quote = '';
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      has = true;
+    } else if (/\s/.test(ch)) {
+      if (has || cur) out.push(cur);
+      cur = '';
+      has = false;
+    } else cur += ch;
+  }
+  if (has || cur) out.push(cur);
+  return out;
+}
+
+/**
+ * The command that opens a URL. $BROWSER wins when it is set (the first entry of the list; `%s` stands for the link, and without one the
+ * link goes last, like other tools do); otherwise the operating system's default browser.
+ */
+export function openCommand(
+  platform: NodeJS.Platform,
+  url: string,
+  env: NodeJS.ProcessEnv = {},
+): { cmd: string; args: string[] } {
+  const first = (env.BROWSER ?? '').split(platform === 'win32' ? ';' : ':')[0]?.trim();
+  const words = first ? splitCommand(first) : [];
+  if (words.length) {
+    const [cmd, ...rest] = words;
+    const args = rest.some((w) => w.includes('%s')) ? rest.map((w) => w.split('%s').join(url)) : [...rest, url];
+    return { cmd, args };
+  }
+  return defaultOpen(platform, url);
+}
+
+function defaultOpen(platform: NodeJS.Platform, url: string): { cmd: string; args: string[] } {
   if (platform === 'darwin') return { cmd: 'open', args: [url] };
   if (platform === 'win32') return { cmd: 'cmd', args: ['/c', 'start', '""', url] };
   return { cmd: 'xdg-open', args: [url] };
 }
 
-/** Open `url` in the default browser. Never throws and never waits: no browser (e.g. over SSH) just means you click the link. */
+/**
+ * Open `url` in your browser ($BROWSER if set, else the default one). Never throws and never waits: no browser (e.g. over SSH) just
+ * means you click the link. If the $BROWSER command cannot be started, the default browser is tried instead.
+ */
 export function openBrowser(
   url: string,
   platform: NodeJS.Platform = process.platform,
   run: typeof spawn = spawn,
+  env: NodeJS.ProcessEnv = process.env,
 ): void {
-  const { cmd, args } = openCommand(platform, url);
-  try {
-    const child = run(cmd, args, { detached: true, stdio: 'ignore' });
-    child.on('error', () => {
-      /* no opener installed: ignore */
-    });
-    child.unref();
-  } catch {
-    /* ignore */
-  }
+  const start = ({ cmd, args }: { cmd: string; args: string[] }, onFail?: () => void) => {
+    try {
+      const child = run(cmd, args, { detached: true, stdio: 'ignore' });
+      child.on('error', () => onFail?.()); // no such program: try the next way
+      child.unref();
+    } catch {
+      onFail?.();
+    }
+  };
+  const wanted = openCommand(platform, url, env);
+  const fallback = defaultOpen(platform, url);
+  start(wanted, wanted.cmd === fallback.cmd ? undefined : () => start(fallback));
 }
 
 /**

@@ -36,3 +36,22 @@ export const CenterIcon = () => (
     <path d="m15.8 8.2-2.2 5.4-5.4 2.2 2.2-5.4z" fill="currentColor" />
   </svg>
 );
+
+/** A folded paper map with a pin line: "show this on the map". Drawn in the button's colour so it is clear in light and dark. */
+export const MapIcon = () => (
+  <svg
+    width="20"
+    height="20"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2.2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M9 4 3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5z" />
+    <path d="M9 4v13.5" />
+    <path d="M15 6.5V20" />
+  </svg>
+);

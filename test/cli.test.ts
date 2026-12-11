@@ -127,12 +127,53 @@ test('opening the browser: the right command per OS, and it never throws', () =>
     calls.push(cmd);
     return { on() {}, unref() {} };
   }) as unknown as typeof spawn;
-  openBrowser('http://localhost:1', 'linux', fake);
+  openBrowser('http://localhost:1', 'linux', fake, {}); // (an empty environment: your own $BROWSER must not change this test)
   assert.deepEqual(calls, ['xdg-open']);
   const boom = (() => {
     throw new Error('no opener');
   }) as unknown as typeof spawn;
-  assert.doesNotThrow(() => openBrowser('http://localhost:1', 'linux', boom));
+  assert.doesNotThrow(() => openBrowser('http://localhost:1', 'linux', boom, {}));
+});
+
+test('$BROWSER is respected: its command, %s for the link (else last), quotes, the first of a list, and a fallback if it will not start', () => {
+  const u = 'http://localhost:1';
+  assert.deepEqual(openCommand('linux', u, { BROWSER: 'firefox' }), { cmd: 'firefox', args: [u] });
+  assert.deepEqual(openCommand('linux', u, { BROWSER: 'firefox --new-window' }), {
+    cmd: 'firefox',
+    args: ['--new-window', u],
+  });
+  assert.deepEqual(openCommand('linux', u, { BROWSER: 'chromium --app=%s --incognito' }), {
+    cmd: 'chromium',
+    args: [`--app=${u}`, '--incognito'],
+  });
+  assert.deepEqual(openCommand('linux', u, { BROWSER: '"/opt/my browser/run" --x' }), {
+    cmd: '/opt/my browser/run',
+    args: ['--x', u],
+  });
+  assert.deepEqual(
+    openCommand('linux', u, { BROWSER: 'w3m:firefox' }),
+    { cmd: 'w3m', args: [u] },
+    'the first of the list',
+  );
+  assert.deepEqual(openCommand('win32', u, { BROWSER: 'C:\\x\\b.exe;other' }).cmd, 'C:\\x\\b.exe');
+  assert.deepEqual(openCommand('linux', u, { BROWSER: '   ' }), { cmd: 'xdg-open', args: [u] }, 'blank means not set');
+  // the link is a separate argument, never run through a shell
+  assert.deepEqual(openCommand('linux', 'http://x/?a=1;touch /tmp/p', { BROWSER: 'firefox' }).args, [
+    'http://x/?a=1;touch /tmp/p',
+  ]);
+  // a $BROWSER that cannot be started falls back to the default opener
+  const started: string[] = [];
+  const fake = ((cmd: string) => {
+    started.push(cmd);
+    return {
+      on(ev: string, fn: () => void) {
+        if (ev === 'error' && cmd === 'nope-browser') fn();
+      },
+      unref() {},
+    };
+  }) as unknown as typeof spawn;
+  openBrowser(u, 'linux', fake, { BROWSER: 'nope-browser' });
+  assert.deepEqual(started, ['nope-browser', 'xdg-open']);
 });
 
 // ───────────────────────── questions from the command line ─────────────────────────

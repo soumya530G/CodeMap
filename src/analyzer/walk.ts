@@ -23,6 +23,7 @@ export const IGNORE_DIRS = new Set([
   'coverage',
   '.idea',
   '.vscode',
+  '.codemap', // where CodeMap saves your exported notes
 ]);
 
 const EXT_LANG: Record<string, Lang> = {

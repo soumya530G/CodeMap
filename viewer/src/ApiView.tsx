@@ -4,6 +4,7 @@ import { colorOf, type GNode, type Index } from './data';
 import { FiltersContext } from './filters';
 import { ColorModeContext } from './colormode';
 import { CodeDrawer, type CodeInfo } from './CodeDrawer';
+import { useCodeTabs } from './codetabs';
 import { CenterButton } from './CenterButton';
 
 const METHOD_COLOR: Record<string, string> = {
@@ -86,7 +87,7 @@ export function ApiView({
   onBlast?: (id: string) => void;
   onPath?: (from: string, to: string) => void;
 }) {
-  const [code, setCode] = useState<CodeInfo>();
+  const { code, setCode } = useCodeTabs(); // the active code tab (the files open there are kept by the app, so they survive a change of tab)
   const flow = useRef<{ fitView: (o?: { padding?: number; duration?: number }) => unknown }>(undefined);
   const f = useContext(FiltersContext);
   const mode = useContext(ColorModeContext);

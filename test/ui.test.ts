@@ -1480,20 +1480,35 @@ test(
   },
 );
 
-test('The progress pill is just a display (clicking it goes nowhere) and the logo is a cow', { skip }, async () => {
-  await fresh(`${api}/?file=file:web/client.ts`, `document.querySelector('.prog')`);
-  assert.equal(await b.eval(`document.querySelector('.prog').tagName`), 'DIV', 'not a button');
-  await b.eval(`document.querySelector('.prog').click()`);
-  await b.eval(`new Promise(r => setTimeout(r, 300))`);
-  assert.match(await activeTab(), /Relations/, 'still on the same tab');
-  assert.equal(await b.eval(`document.querySelector('.start') === null`), true, 'no Start card opened');
-  assert.equal(await b.eval(`document.querySelector('h1 .logo').textContent`), '🐮');
-  assert.equal(
-    await b.eval(`/🐮/.test(document.querySelector('link[rel=icon]')?.getAttribute('href') ?? '')`),
-    true,
-    'and the browser tab icon',
-  );
-});
+test(
+  'The progress pill is just a display (clicking it goes nowhere) and the logo (and tab icon) is the cow picture',
+  { skip },
+  async () => {
+    await fresh(`${api}/?file=file:web/client.ts`, `document.querySelector('.prog')`);
+    assert.equal(await b.eval(`document.querySelector('.prog').tagName`), 'DIV', 'not a button');
+    await b.eval(`document.querySelector('.prog').click()`);
+    await b.eval(`new Promise(r => setTimeout(r, 300))`);
+    assert.match(await activeTab(), /Relations/, 'still on the same tab');
+    assert.equal(await b.eval(`document.querySelector('.start') === null`), true, 'no Start card opened');
+    // the logo is the cow picture, and it really loaded (not a broken image)
+    assert.match(
+      await b.eval(`document.querySelector('h1 .logo img')?.getAttribute('src') ?? ''`),
+      /\/assets\/cow-.*\.png$/,
+    );
+    assert.equal(
+      await b.eval(
+        `document.querySelector('h1 .logo img').complete && document.querySelector('h1 .logo img').naturalWidth > 0`,
+      ),
+      true,
+    );
+    // and so is the browser tab icon: the same cow, and the file is served as a PNG
+    const icon = await b.eval<string>(`document.querySelector('link[rel=icon]')?.getAttribute('href') ?? ''`);
+    assert.match(icon, /\/assets\/cow-.*\.png$/);
+    const r = await fetch(new URL(icon, calls).href);
+    assert.equal(r.headers.get('content-type'), 'image/png');
+    assert.equal((await r.arrayBuffer()).byteLength > 1000, true, 'a real picture');
+  },
+);
 
 test('The Tree opens centred in the window (not pushed into a corner), also after a reload', { skip }, async () => {
   const centred = async () => {
@@ -4115,29 +4130,77 @@ test(
     await b.eval(`document.querySelector('.notes-rename').value = 'Ideas'`);
     await b.eval(`document.querySelector('.notes-rename').blur()`);
     await b.waitFor(`[...document.querySelectorAll('.notes-tab')].some(t => t.textContent.includes('Ideas'))`);
+    // ✕ only closes: the tab goes, the page is kept and saved
     await b.click('.notes-tab button.x', '');
-    await b.waitFor(`document.querySelector('.notes-undo')`);
+    await b.waitFor(`document.querySelectorAll('.notes-tab').length === 1`);
+    await sleep(700);
+    let pages = (await saved()).pages;
+    assert.equal(pages.length, 2, 'the closed page is still there');
+    assert.equal(pages[0].closed, true);
+    assert.equal(
+      pages[0].text,
+      '# Plan\nsee **bold** and <img src=x onerror=alert(1)> and [[a.py]]',
+      'its text is untouched',
+    );
+    // the All pages list shows both, the closed one marked, and a click brings it back
+    await b.click('.nbtn', '📁');
+    await b.waitFor(`document.querySelectorAll('.notes-row').length === 2`);
+    assert.match(await b.eval(`document.querySelector('.notes-row').textContent`), /Notes.*# Plan.*closed/);
+    assert.doesNotMatch(
+      await b.eval(`document.querySelectorAll('.notes-row')[1].textContent`),
+      /open|closed/i,
+      'an open page is not labelled: only closed ones are',
+    );
+    await b.type('.notes-list input', 'zzz-nothing');
+    await b.waitFor(`document.querySelectorAll('.notes-row').length === 0`);
+    await b.eval(`(() => { const i = document.querySelector('.notes-list input'); i.select(); })()`);
+    await b.send('Input.insertText', { text: 'plan' }); // the search looks inside the pages too
+    await b.waitFor(`document.querySelectorAll('.notes-row').length === 1`);
+    await b.click('.notes-row .open', 'Notes');
+    await b.waitFor(`document.querySelectorAll('.notes-tab').length === 2 && !document.querySelector('.notes-list')`);
+    assert.equal(
+      await b.eval(`document.querySelector('.notes-panel textarea').value`),
+      '# Plan\nsee **bold** and <img src=x onerror=alert(1)> and [[a.py]]',
+    );
+    // delete is only in the list, and it can be undone
+    await b.click('.nbtn', '📁');
+    await b.waitFor(`document.querySelectorAll('.notes-row').length === 2`);
+    await b.eval(
+      `[...document.querySelectorAll('.notes-row')].find(r => r.textContent.includes('Ideas')).querySelector('.del').click()`,
+    );
+    await b.waitFor(`document.querySelector('.notes-undo') && document.querySelectorAll('.notes-row').length === 1`);
     await b.click('.notes-undo button', 'Undo');
-    await b.waitFor(`document.querySelectorAll('.notes-tab').length === 2`);
-    // download: the file holds exactly what was typed (one page each, headings when all pages)
+    await b.waitFor(`document.querySelectorAll('.notes-row').length === 2`);
+    await b.click('.nbtn', '📁');
+    // download: the file holds exactly what was typed (headings when all pages)
     await b.eval(
       `window.__dl = []; URL.createObjectURL = (blob) => (blob.text().then(t => window.__dl.push(t)), 'blob:x'); HTMLAnchorElement.prototype.click = function () {};`,
     );
     await b.click('.notes-dl > button');
-    await b.click('.notes-menu button', 'All pages');
+    await b.click('.notes-menu button', 'Download all pages');
     await b.waitFor(`window.__dl.length === 1`);
     const md = await b.eval(`window.__dl[0]`);
     assert.match(
       md,
       /^# Notes\n\n# Plan\nsee \*\*bold\*\* and <img src=x onerror=alert\(1\)> and \[\[a\.py\]\]\n\n---\n\n# Ideas\n$/,
     );
-    // a reload brings everything back: open, same pages, same text
+    // close both tabs: nothing is lost, and the panel says so; a reload keeps it that way
+    await b.click('.notes-tab button.x', '');
+    await b.click('.notes-tab button.x', '');
+    await b.waitFor(`document.querySelector('.notes-empty')`);
+    await sleep(700);
+    pages = (await saved()).pages;
+    assert.equal(pages.length, 2);
+    assert.ok(pages.every((p: { closed?: boolean }) => p.closed));
     await b.goto(`${calls}/?tab=tree&start=0`, `document.querySelector('.notes-panel')`);
-    assert.equal(await b.eval(`document.querySelectorAll('.notes-tab').length`), 2);
+    assert.ok(await b.eval(`!!document.querySelector('.notes-empty')`), 'still all closed after a reload');
+    await b.click('.nbtn', '📁');
+    await b.click('.notes-row .open', 'Notes');
+    await b.waitFor(`document.querySelectorAll('.notes-tab').length === 1`);
     assert.equal(
       await b.eval(`document.querySelector('.notes-panel textarea').value`),
       '# Plan\nsee **bold** and <img src=x onerror=alert(1)> and [[a.py]]',
-      'the restored page was the active one, and its text came back',
+      'a page reopened from the list, after a reload, has its text',
     );
     // beside the code drawer: notes are right next to it, the drawer is farthest right
     await b.goto(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
@@ -4163,5 +4226,224 @@ test(
     await b.waitFor(`!document.querySelector('.notes-panel')`);
     await sleep(500);
     assert.equal((await saved()).open, false);
+  },
+);
+
+test(
+  '🗂 code tabs: open several files, switch, limits (3, or 2 with Notes), survive a change of tab and a reload, show on map',
+  { skip },
+  async () => {
+    await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+    const saved = async () => (await (await fetch(`${calls}/state`)).json()).project.codeTabs;
+    const tabNames = () =>
+      b.eval(`[...document.querySelectorAll('.drawer .ctab > button:not(.x)')].map(x => x.textContent)`);
+    const codeText = () => b.eval(`document.querySelector('.drawer .dbody').textContent`);
+    const add = async (q: string) => {
+      await b.click('.drawer .cplus');
+      await b.waitFor(`document.querySelector('.cpick input')`);
+      await b.type('.cpick input', q);
+      await b.waitFor(`document.querySelector('.cpick .phit')`);
+      await b.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Enter',
+        code: 'Enter',
+        windowsVirtualKeyCode: 13,
+      });
+    };
+    // one file: one tab, showing its code
+    await b.click('.card .codebtn-head');
+    await b.waitFor(`document.querySelector('.drawer .ln')`);
+    assert.deepEqual(await tabNames(), ['a.py']);
+    assert.match(await codeText(), /from b import mid/);
+    // ＋ opens another file as a second tab, and its code is what is shown
+    await add('c.py');
+    await b.waitFor(`document.querySelectorAll('.drawer .ctab').length === 2`);
+    assert.deepEqual(await tabNames(), ['a.py', 'c.py']);
+    await b.waitFor(`document.querySelector('.drawer .dbody').textContent.includes('def leaf')`);
+    // back to the first tab shows the first file's code
+    await b.click('.drawer .ctab > button', 'a.py');
+    await b.waitFor(`document.querySelector('.drawer .dbody').textContent.includes('from b import mid')`);
+    // a third is allowed; a fourth is refused, with the reason
+    await add('d.py');
+    await b.waitFor(`document.querySelectorAll('.drawer .ctab').length === 3`);
+    await add('b.py');
+    assert.match(await b.eval(`document.querySelector('.cpick .clim').textContent`), /3 files is the most/);
+    assert.equal((await tabNames()).length, 3, 'nothing was added');
+    await b.send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: 'Escape',
+      code: 'Escape',
+      windowsVirtualKeyCode: 27,
+    });
+    // the tabs survive a change of tab (the panel is kept by the app), and are saved on the server
+    await b.click('nav button', 'API');
+    await b.waitFor(`document.querySelector('.drawer .ctab')`);
+    assert.equal((await tabNames()).length, 3, 'still three on the API tab');
+    await sleep(700);
+    assert.deepEqual(
+      (await saved()).tabs.map((t: { fileId: string }) => t.fileId),
+      ['file:a.py', 'file:c.py', 'file:d.py'],
+    );
+    // 🗺 Show on map: the active file's box opens in Relations
+    await b.click('.drawer .cmap');
+    await b.waitFor(`document.querySelector('.card')`);
+    // closing a tab keeps the others; Notes open means at most 2
+    await b.click('.drawer .ctab .x', '');
+    await b.waitFor(`document.querySelectorAll('.drawer .ctab').length === 2`);
+    await b.click('.dock button.tab-notes');
+    await b.waitFor(`document.querySelector('.notes-panel')`);
+    await add('b.py');
+    assert.match(
+      await b.eval(`document.querySelector('.cpick .clim').textContent`),
+      /2 files is the most while Notes is open/,
+    );
+    await b.send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: 'Escape',
+      code: 'Escape',
+      windowsVirtualKeyCode: 27,
+    });
+    // a reload brings the open files back
+    await sleep(700);
+    const before = await tabNames();
+    await b.goto(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+    await b.waitFor(`document.querySelector('.drawer .ctab')`);
+    assert.deepEqual(await tabNames(), before);
+    // closing the last tabs closes the panel
+    await b.click('.drawer .ctab .x', '');
+    await b.click('.drawer .ctab .x', '');
+    await b.waitFor(`!document.querySelector('.drawer')`);
+  },
+);
+
+test(
+  '📝 notes: drag the header to move the panel; it snaps to the nearer side (a plain click does nothing)',
+  { skip },
+  async () => {
+    await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+    const saved = async () => (await (await fetch(`${calls}/state`)).json()).project.notes;
+    const mouse = (type: string, x: number, y: number) =>
+      b.send('Input.dispatchMouseEvent', {
+        type,
+        x,
+        y,
+        button: 'left',
+        buttons: type === 'mouseReleased' ? 0 : 1,
+        clickCount: 1,
+      });
+    await b.click('.dock button.tab-notes');
+    await b.waitFor(`document.querySelector('.notes-panel.side-right')`);
+    const head = await b.eval(
+      `(() => { const r = document.querySelector('.notes-panel h3').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2, w: innerWidth }; })()`,
+    );
+    // a plain click on the header changes nothing
+    await mouse('mousePressed', head.x, head.y);
+    await mouse('mouseReleased', head.x, head.y);
+    await sleep(300);
+    assert.ok(await b.eval(`!!document.querySelector('.notes-panel.side-right')`), 'still on the right');
+    // drag it across to the left half: while dragging, the left edge is outlined and the panel follows the mouse
+    await mouse('mousePressed', head.x, head.y);
+    for (const x of [head.x - 100, head.x - 300, 120]) await mouse('mouseMoved', x, head.y);
+    await b.waitFor(`document.querySelector('.notes-snap.left')`);
+    assert.ok(
+      await b.eval(`document.querySelector('.notes-panel').style.transform.includes('translateX(-')`),
+      'it follows the mouse',
+    );
+    await mouse('mouseReleased', 120, head.y);
+    await b.waitFor(`document.querySelector('.notes-panel.side-left') && !document.querySelector('.notes-snap')`);
+    await sleep(700);
+    assert.equal((await saved()).side, 'left', 'the new side is saved');
+    // and back: dropping in the right half puts it on the right again
+    const h2 = await b.eval(
+      `(() => { const r = document.querySelector('.notes-panel h3').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }; })()`,
+    );
+    await mouse('mousePressed', h2.x, h2.y);
+    for (const x of [h2.x + 200, h2.x + 700, head.w - 100]) await mouse('mouseMoved', x, h2.y);
+    await b.waitFor(`document.querySelector('.notes-snap.right')`);
+    await mouse('mouseReleased', head.w - 100, h2.y);
+    await b.waitFor(`document.querySelector('.notes-panel.side-right')`);
+    await sleep(700);
+    assert.equal((await saved()).side, 'right');
+    // a drag that ends on the same side leaves it there (and does not close or lose anything)
+    await mouse('mousePressed', head.x, head.y);
+    await mouse('mouseMoved', head.x - 30, head.y);
+    await mouse('mouseReleased', head.x - 30, head.y);
+    await sleep(300);
+    assert.ok(await b.eval(`!!document.querySelector('.notes-panel.side-right')`));
+  },
+);
+
+test(
+  '🔄 Sync says what it is doing: spins, then reports "Already up to date" or exactly how many files are new, edited and removed',
+  { skip },
+  async () => {
+    rmSync('test/.tmp-cap/syncmsg', { recursive: true, force: true });
+    mkdirSync('test/.tmp-cap/syncmsg', { recursive: true });
+    cpSync('test/fixtures/calls', 'test/.tmp-cap/syncmsg', { recursive: true });
+    const { server, port } = await serve('test/.tmp-cap/syncmsg', 0, {}, true);
+    servers.push(server);
+    const url = `http://127.0.0.1:${port}`;
+    const note = () => b.eval<string>(`document.querySelector('.sync-note')?.textContent ?? ''`);
+    const press = () => realClick(`document.querySelector('nav button[title="Sync latest code"]')`);
+    await fresh(`${url}/`, `document.querySelector('.tnode')`);
+    // nothing changed: it spins while it works, then says so
+    await press();
+    await b.waitFor(`document.querySelector('.sync-btn.spin') && document.querySelector('.sync-btn').disabled`);
+    assert.match(await note(), /Syncing/);
+    await b.waitFor(`/Already up to date/.test(document.querySelector('.sync-note')?.textContent ?? '')`);
+    assert.match(await note(), /^🐮 Already up to date!/);
+    assert.equal(await b.eval(`document.querySelector('.sync-btn').disabled`), false, 'usable again');
+    // one file edited
+    writeFileSync(
+      'test/.tmp-cap/syncmsg/a.py',
+      'from b import mid\n\n\ndef top():\n    mid()\n    mid()\n\n\ndef helper():\n    return 1\n',
+    );
+    await press();
+    await b.waitFor(`/Synced/.test(document.querySelector('.sync-note')?.textContent ?? '')`);
+    assert.equal(await note(), '🐮 Synced! 1 edited');
+    // one new file, one removed
+    writeFileSync('test/.tmp-cap/syncmsg/brand_new.py', 'def extra():\n    return 1\n');
+    rmSync('test/.tmp-cap/syncmsg/d.py');
+    await press();
+    await b.waitFor(`/new/.test(document.querySelector('.sync-note')?.textContent ?? '')`);
+    assert.equal(await note(), '🐮 Synced! 1 new · 1 removed');
+    // the message goes away by itself
+    await b.waitFor(`!document.querySelector('.sync-note')`, 8000);
+  },
+);
+
+test(
+  '📝 notes: "Save in the project" writes the typed text to .codemap/notes in the project folder (and nothing from another site can)',
+  { skip },
+  async () => {
+    const { readFileSync, existsSync } = await import('node:fs');
+    rmSync('test/.tmp-cap/notesave', { recursive: true, force: true });
+    mkdirSync('test/.tmp-cap/notesave', { recursive: true });
+    cpSync('test/fixtures/calls', 'test/.tmp-cap/notesave', { recursive: true });
+    const { server, port } = await serve('test/.tmp-cap/notesave', 0, {}, true);
+    servers.push(server);
+    const url = `http://127.0.0.1:${port}`;
+    await fresh(`${url}/?file=file:a.py`, `document.querySelector('.card')`);
+    await b.click('.dock button.tab-notes');
+    await b.waitFor(`document.querySelector('.notes-panel textarea')`);
+    await b.type('.notes-panel textarea', '# Plan\nsee **bold**');
+    await b.click('.notes-dl > button');
+    await b.click('.notes-menu button', 'Save this page in the project');
+    await b.waitFor(`/Saved to/.test(document.querySelector('.notes-panel footer')?.textContent ?? '')`);
+    assert.match(
+      await b.eval(`document.querySelector('.notes-panel footer').textContent`),
+      /✓ Saved to \.codemap\/notes\/notes\.md/,
+    );
+    // the file is on disk with exactly what was typed (the last keystrokes were sent first)
+    assert.equal(readFileSync('test/.tmp-cap/notesave/.codemap/notes/notes.md', 'utf8'), '# Plan\nsee **bold**\n');
+    assert.equal(readFileSync('test/.tmp-cap/notesave/.codemap/.gitignore', 'utf8'), '*\n');
+    // another site (or anything not asking in JSON from here) is refused, and nothing new is written
+    rmSync('test/.tmp-cap/notesave/.codemap', { recursive: true, force: true });
+    const post = (headers: Record<string, string>) =>
+      fetch(`${url}/notes/export`, { method: 'POST', body: '{}', headers });
+    assert.equal((await post({ 'content-type': 'application/json', origin: 'http://evil.example' })).status, 403);
+    assert.equal((await post({ 'content-type': 'text/plain' })).status, 415);
+    assert.equal(existsSync('test/.tmp-cap/notesave/.codemap'), false, 'refused requests wrote nothing');
+    assert.equal((await post({ 'content-type': 'application/json' })).status, 200, 'the page itself can');
   },
 );

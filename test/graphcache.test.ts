@@ -227,3 +227,34 @@ test('what counts as a change: codemap.config.json and real files rebuild the gr
     delete process.env.CODEMAP_FRESH_MS;
   }
 });
+
+test('Sync reports how many files are new, edited and removed (and zero when nothing changed)', async () => {
+  const dir = `${DIR}-synced`;
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  cpSync('test/fixtures/calls', dir, { recursive: true });
+  const { server, port } = await serve(dir, 0, {}, true);
+  servers.push(server);
+  const base = `http://127.0.0.1:${port}`;
+  const sync = async () => {
+    const r = await fetch(`${base}/graph.json?refresh=1`);
+    await r.arrayBuffer();
+    return r.headers.get('x-codemap-synced');
+  };
+  try {
+    await fetch(`${base}/graph.json`).then((r) => r.arrayBuffer()); // the first reading
+    assert.equal(await sync(), '0,0,0', 'nothing changed');
+    writeFileSync(`${dir}/a.py`, 'def top():\n    return 1\n\n\ndef helper():\n    return 2\n');
+    assert.equal(await sync(), '0,0,1', 'one file edited');
+    assert.equal(await sync(), '0,0,0', 'and it is not counted again');
+    writeFileSync(`${dir}/brand_new.py`, 'def extra():\n    return 1\n');
+    writeFileSync(`${dir}/another_new.py`, 'def more():\n    return 2\n');
+    rmSync(`${dir}/d.py`);
+    assert.equal(await sync(), '2,1,0', 'two new, one removed');
+    const plain = await fetch(`${base}/graph.json`);
+    await plain.arrayBuffer();
+    assert.equal(plain.headers.get('x-codemap-synced'), null, 'a plain page load does not claim a sync');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

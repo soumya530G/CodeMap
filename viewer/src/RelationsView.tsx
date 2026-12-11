@@ -21,6 +21,7 @@ import { buildRows, type Row } from './rows';
 import { FiltersContext } from './filters';
 import { BackIcon, UndoIcon } from './icons';
 import { CodeDrawer, type CodeInfo } from './CodeDrawer';
+import { useCodeTabs } from './codetabs';
 import { FolderNode, MiniNode, PillContext, type FolderData, type PillState } from './FolderNodes';
 import { blastRadius, pathBetween } from '../../src/shared/query.js';
 import { parseTraceAsk, queryIndex, type ImpactAsk } from './ask';
@@ -125,7 +126,7 @@ function Inner({
   const edgesRef = useRef(edges);
   edgesRef.current = edges;
   const [tidying, setTidying] = useState(false);
-  const [code, setCode] = useState<CodeInfo>(); // what the code drawer shows (undefined = closed)
+  const { code, setCode } = useCodeTabs(); // the active code tab (the files open there are kept by the app, so they survive a change of tab)
   const [trail, setTrail] = useState<{ stops: TrailStop[]; index: number }>({ stops: [], index: -1 });
   const trailRef = useRef(trail);
   trailRef.current = trail;

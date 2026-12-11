@@ -27,6 +27,7 @@ import {
 } from './repo.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { exportNotes, ExportError } from './notesexport.js';
 import { analyze, projectFingerprint, type CachedFile, type Options } from './analyzer/analyze.js';
 import { loadParseCache, saveParseCache } from './analyzer/diskcache.js';
 import { langOf } from './analyzer/walk.js';
@@ -38,6 +39,15 @@ const TYPES: Record<string, string> = {
   '.css': 'text/css',
   '.svg': 'image/svg+xml',
   '.json': 'application/json',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.map': 'application/json',
 };
 
 /** Start the visualizer server. `port` 0 picks a free port. Returns the server (so tests can close it) and the port. */
@@ -256,6 +266,17 @@ export function serve(
     if (req.headers['x-codemap-token'] !== token) return 'missing or wrong session token (reload the page)';
     return undefined;
   };
+  /** A web page on another site can fire a POST/PUT at localhost: only same-origin JSON requests are accepted. Returns [status, message] to refuse. */
+  const refuseNonLocalJson = (req: import('node:http').IncomingMessage): [number, string] | undefined => {
+    const origin = req.headers.origin;
+    if (
+      (origin && !LOCAL_ORIGIN.test(origin)) ||
+      (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])))
+    )
+      return [403, 'cross-site request refused'];
+    if (!/^application\/json\b/i.test(String(req.headers['content-type'] ?? ''))) return [415, 'send application/json'];
+    return undefined;
+  };
   const readBody = async (req: import('node:http').IncomingMessage): Promise<unknown> => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -266,7 +287,13 @@ export function serve(
     }
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   };
-  type Packed = { json: string; gz?: Buffer; at: number; fp?: string };
+  type Packed = {
+    json: string;
+    gz?: Buffer;
+    at: number;
+    fp?: string;
+    changes?: { added: number; removed: number; edited: number };
+  };
   let packed: Packed | undefined;
   let job: Promise<Packed> | undefined;
   /** A reading younger than this counts as fresh (the one made at startup is still good when the browser opens a moment later). */
@@ -277,6 +304,8 @@ export function serve(
   const getGraph = (refresh: boolean): Promise<Packed> => {
     if (job) return job;
     if (packed && !refresh) return Promise.resolve(packed);
+    const before = new Map(cache); // to tell, afterwards, which files were read again (the cache gets a new entry for each one)
+    const knownBefore = known;
     job = (
       refresh
         ? refetch().catch((e) => {
@@ -288,7 +317,21 @@ export function serve(
       .then((g) => {
         if (repoInfo) g.root = repoInfo.name; // a downloaded copy lives in a folder called 'tree': show the repository's own name
         remember(g);
-        packed = { json: JSON.stringify(g), at: Date.now(), fp: lastFp };
+        let added = 0,
+          removed = 0,
+          edited = 0;
+        for (const f of known) {
+          if (!knownBefore.has(f)) added++;
+          else if (cache.get(f) !== before.get(f)) edited++;
+        }
+        for (const f of knownBefore) if (!known.has(f)) removed++;
+        packed = {
+          json: JSON.stringify(g),
+          at: Date.now(),
+          fp: lastFp,
+          // (the very first reading has nothing to compare with: everything would count as new)
+          changes: knownBefore.size ? { added, removed, edited } : { added: 0, removed: 0, edited: 0 },
+        };
         if (cache.size !== savedAs.size || [...cache].some(([k, v]) => savedAs.get(k) !== v)) {
           savedAs = new Map(cache);
           void saveParseCache(project, cache);
@@ -331,6 +374,11 @@ export function serve(
         }
         const p = await getGraph(!reuse);
         res.setHeader('x-codemap-graph', reuse ? 'reused' : 'rebuilt'); // (so tests, and curious people, can see which)
+        // what the Sync button reports: how many files are new, removed, or were edited since the last reading
+        if (sync) {
+          const c = reuse ? undefined : p.changes; // a graph that was reused has nothing new in it
+          res.setHeader('x-codemap-synced', c ? `${c.added},${c.removed},${c.edited}` : '0,0,0');
+        }
         if (/\bgzip\b/.test(String(req.headers['accept-encoding']))) {
           res.setHeader('content-encoding', 'gzip');
           res.end((p.gz ??= gzipSync(p.json)));
@@ -491,19 +539,47 @@ export function serve(
         });
         return json(res, 200, { project, budget, tokens: ctx.tokens, trimmed: ctx.level > 0, text: ctx.text, files });
       }
+      if (url.pathname === '/notes/export') {
+        // POST { page? } -> writes the saved notes (one page, or all) into <project>/.codemap/notes/. The text comes from the saved
+        // state, never from this request, and the file name is built here.
+        if (req.method !== 'POST') return json(res, 405, { error: 'use POST' });
+        const refused = refuseNonLocalJson(req);
+        if (refused) return json(res, refused[0], { error: refused[1] });
+        if (repoInfo)
+          return json(res, 409, {
+            error:
+              'This project was opened by link, so there is no folder of yours to save into. Use Download instead.',
+          });
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const c of req) {
+          size += (c as Buffer).length;
+          if (size > 10_000) return json(res, 413, { error: 'too big' });
+          chunks.push(c as Buffer);
+        }
+        let body: { page?: unknown } = {};
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        } catch {
+          return json(res, 400, { error: 'send JSON' });
+        }
+        if (body.page !== undefined && typeof body.page !== 'string')
+          return json(res, 400, { error: 'page must be a string' });
+        const notes = readState(project).project.notes;
+        if (!notes) return json(res, 404, { error: 'There are no notes to save yet.' });
+        try {
+          return json(res, 200, exportNotes(project, notes, body.page));
+        } catch (e) {
+          if (e instanceof ExportError) return json(res, 400, { error: e.message });
+          return json(res, 500, { error: `Could not save the notes: ${(e as Error).message}` });
+        }
+      }
       if (url.pathname === '/state') {
         // GET /state -> { global, project, meta }      PUT /state { global?, project? } -> merges what changed
         if (req.method === 'GET') return json(res, 200, readState(project));
         if (req.method !== 'PUT') return json(res, 405, { error: 'use GET or PUT' });
-        // a web page on another site can fire a PUT at localhost: only same-origin JSON requests are accepted
-        const origin = req.headers.origin;
-        if (
-          (origin && !LOCAL_ORIGIN.test(origin)) ||
-          (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])))
-        )
-          return json(res, 403, { error: 'cross-site request refused' });
-        if (!/^application\/json\b/i.test(String(req.headers['content-type'] ?? '')))
-          return json(res, 415, { error: 'send application/json' });
+        const refused = refuseNonLocalJson(req);
+        if (refused) return json(res, refused[0], { error: refused[1] });
         const chunks: Buffer[] = [];
         let size = 0;
         for await (const c of req) {

@@ -57,4 +57,4 @@ Ideas on the way live in [`docs/future_improvements.md`](docs/future_improvement
 
 ## License
 
-[MIT](LICENSE). Third-party licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE). Third-party licenses, and credits for the icons, are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

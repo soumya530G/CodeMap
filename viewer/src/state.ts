@@ -9,7 +9,7 @@ export interface GlobalPrefs {
   bar?: boolean;
 }
 import type { SavedCanvas } from '../../src/shared/canvas.js';
-import type { SavedNotes } from '../../src/state.js';
+import type { SavedCodeTabs, SavedNotes } from '../../src/state.js';
 export type { SavedCanvas };
 export interface ProjectState {
   filters?: Record<string, unknown>;
@@ -19,6 +19,7 @@ export interface ProjectState {
   treePins?: string[];
   canvas?: SavedCanvas | null;
   notes?: SavedNotes;
+  codeTabs?: SavedCodeTabs;
 }
 interface Bundle {
   global: GlobalPrefs;
@@ -49,20 +50,22 @@ function schedule() {
 }
 
 /** Send what changed. Failures are ignored: the page keeps working, it just won't remember. */
-export function flush() {
+export function flush(): Promise<void> {
   clearTimeout(timer);
-  if (!Object.keys(pending.global).length && !Object.keys(pending.project).length) return;
+  if (!Object.keys(pending.global).length && !Object.keys(pending.project).length) return Promise.resolve();
   const body = JSON.stringify(pending);
   pending = { global: {}, project: {} };
   // keepalive lets the request finish while the page is closing (the browser caps it at 64 KB; bigger ones are sent normally)
-  fetch('/state', {
+  return fetch('/state', {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body,
     keepalive: body.length < 60_000,
-  }).catch(() => {
-    /* not saved */
-  });
+  })
+    .then(() => undefined)
+    .catch(() => {
+      /* not saved */
+    });
 }
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', flush);

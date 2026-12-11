@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Index } from './data';
 import type { SavedNotes } from '../../src/state.js';
+import notesImg from './icons-img/notes.png';
+import binImg from './icons-img/bin.png';
+import { flush } from './state';
 import { renderMarkdown, notesToMarkdown } from '../../src/shared/markdown.js';
 
 export const MAX_PAGES = 20;
@@ -48,12 +51,17 @@ export function NotesPanel({
   onOpenPath: (path: string) => void;
 }) {
   const [preview, setPreview] = useState(false);
-  const [trash, setTrash] = useState<{ page: SavedNotes['pages'][number]; at: number; filler?: string } | undefined>();
+  const [trash, setTrash] = useState<{ page: SavedNotes['pages'][number]; at: number } | undefined>();
   const [renaming, setRenaming] = useState<string>();
   const [menu, setMenu] = useState(false);
+  const [drag, setDrag] = useState<{ dx: number; to: 'left' | 'right' } | null>(null); // moving the whole panel by its header
+  const [list, setList] = useState(false); // the Pages list (every page, open or closed)
+  const [find, setFind] = useState('');
+  const [saved, setSaved] = useState<{ text: string; bad?: boolean }>(); // what the last save into the project said
   const area = useRef<HTMLTextAreaElement>(null);
   const aside = useRef<HTMLElement>(null);
-  const page = notes.pages.find((p) => p.id === notes.active) ?? notes.pages[0];
+  const visible = notes.pages.filter((p) => !p.closed);
+  const page = visible.find((p) => p.id === notes.active) ?? visible[0]; // undefined: every page is closed
   const html = useMemo(() => (preview && page ? renderMarkdown(page.text) : ''), [preview, page?.text]);
 
   // ready to type as soon as the panel opens (and when you switch page or go back to Edit)
@@ -67,30 +75,40 @@ export function NotesPanel({
   }, [trash]);
 
   const set = (patch: Partial<SavedNotes>) => onChange({ ...notes, ...patch });
-  const setText = (text: string) => set({ pages: notes.pages.map((p) => (p.id === page.id ? { ...p, text } : p)) });
+  const setText = (text: string) =>
+    page && set({ pages: notes.pages.map((p) => (p.id === page.id ? { ...p, text } : p)) });
   const addPage = () => {
     if (notes.pages.length >= MAX_PAGES) return;
     const id = newId(notes.pages);
     set({ pages: [...notes.pages, { id, title: `Page ${notes.pages.length + 1}`, text: '' }], active: id });
     setPreview(false);
   };
+  /** ✕ on a tab: the page leaves the strip but is kept (it stays in the Pages list). */
+  const closePage = (id: string) => {
+    const at = visible.findIndex((p) => p.id === id);
+    const rest = visible.filter((p) => p.id !== id);
+    set({
+      pages: notes.pages.map((p) => (p.id === id ? { ...p, closed: true } : p)),
+      active: notes.active === id ? (rest[Math.min(at, rest.length - 1)]?.id ?? '') : notes.active,
+    });
+  };
+  const openPage = (id: string) => {
+    set({ pages: notes.pages.map((p) => (p.id === id ? { ...p, closed: undefined } : p)), active: id });
+    setList(false);
+    setPreview(false);
+  };
+  /** 🗑 in the Pages list: the only way to delete a page (with a short Undo). */
   const removePage = (id: string) => {
     const at = notes.pages.findIndex((p) => p.id === id);
     const rest = notes.pages.filter((p) => p.id !== id);
-    let filler: string | undefined; // the blank page made because the last one was deleted
-    if (!rest.length) {
-      filler = newId(notes.pages);
-      rest.push({ id: filler, title: 'Notes', text: '' });
-    }
-    setTrash({ page: notes.pages[at], at, filler });
-    set({ pages: rest, active: notes.active === id ? rest[Math.max(0, at - 1)].id : notes.active });
+    setTrash({ page: notes.pages[at], at });
+    set({ pages: rest, active: notes.active === id ? (rest.find((p) => !p.closed)?.id ?? '') : notes.active });
   };
   const undo = () => {
-    if (!trash) return;
-    const pages = notes.pages.filter((p) => p.id !== trash.filler);
-    if (pages.length >= MAX_PAGES) return;
+    if (!trash || notes.pages.length >= MAX_PAGES) return;
+    const pages = [...notes.pages];
     pages.splice(Math.min(trash.at, pages.length), 0, trash.page);
-    set({ pages, active: trash.page.id });
+    set({ pages, active: trash.page.closed ? notes.active : trash.page.id });
     setTrash(undefined);
   };
   const rename = (id: string, title: string) =>
@@ -140,6 +158,33 @@ export function NotesPanel({
 
   // drag the left (or right, when swapped) edge to resize; double-click resets
   const side = notes.side ?? 'right';
+  /** Drag the header: the panel follows the mouse, and on release it snaps to the nearer side. A plain click does nothing. */
+  const moveStart = (e: React.PointerEvent<HTMLElement>) => {
+    if ((e.target as HTMLElement).closest('button,input') || e.button !== 0) return;
+    const x0 = e.clientX,
+      el = e.currentTarget,
+      host = aside.current?.parentElement;
+    if (!host) return;
+    el.setPointerCapture(e.pointerId);
+    let last: { dx: number; to: 'left' | 'right' } | null = null;
+    const move = (m: PointerEvent) => {
+      const dx = m.clientX - x0;
+      if (!last && Math.abs(dx) < 5) return; // not a drag yet
+      const r = host.getBoundingClientRect();
+      last = { dx, to: m.clientX < r.left + r.width / 2 ? 'left' : 'right' };
+      setDrag(last);
+    };
+    const end = (m: PointerEvent) => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', end);
+      el.removeEventListener('pointercancel', end);
+      setDrag(null);
+      if (last && m.type === 'pointerup' && last.to !== side) set({ side: last.to });
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+  };
   const grip = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     const x0 = e.clientX,
@@ -165,175 +210,281 @@ export function NotesPanel({
   const dl = (all: boolean) => {
     setMenu(false);
     if (all) download('codemap-notes.md', notesToMarkdown(notes.pages));
-    else download(`codemap-${slug(page.title)}.md`, notesToMarkdown([page]));
+    else if (page) download(`codemap-${slug(page.title)}.md`, notesToMarkdown([page]));
   };
+  /** Ask the server to write the saved notes into <project>/.codemap/notes/ (it builds the file name itself). */
+  const saveInProject = async (all: boolean) => {
+    setMenu(false);
+    await flush(); // the server writes what it has saved, so make sure it has the latest text
+    try {
+      const r = await fetch('/notes/export', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(all || !page ? {} : { page: page.id }),
+      });
+      const j = await r.json().catch(() => ({}));
+      setSaved(
+        r.ok ? { text: `✓ Saved to ${j.path}` } : { text: j.error ?? `Could not save (HTTP ${r.status}).`, bad: true },
+      );
+    } catch {
+      setSaved({ text: 'Could not reach the CodeMap server.', bad: true });
+    }
+  };
+  useEffect(() => {
+    if (!saved) return;
+    const t = setTimeout(() => setSaved(undefined), 8000);
+    return () => clearTimeout(t);
+  }, [saved]);
 
   return (
-    <aside
-      className={`notes-panel side-${side}`}
-      aria-label="Notes"
-      ref={aside}
-      style={notes.width ? { width: notes.width } : undefined}
-    >
-      <div
-        className="notes-grip"
-        role="separator"
-        aria-label="Resize notes"
-        onPointerDown={grip}
-        onDoubleClick={() => set({ width: undefined })}
-      />
-      <header>
-        <span aria-hidden="true">📝</span>
-        <h3>Notes</h3>
-        <button
-          className="nbtn"
-          onClick={() => set({ side: side === 'right' ? 'left' : 'right' })}
-          title="Move to the other side"
-          aria-label="Swap sides"
-        >
-          ⇄
-        </button>
-        <button className="nbtn" onClick={() => set({ open: false })} title="Close notes" aria-label="Close notes">
-          ✕
-        </button>
-      </header>
-      <div className="notes-tabs" role="tablist">
-        {notes.pages.map((p) =>
-          renaming === p.id ? (
-            <input
-              key={p.id}
-              className="notes-rename"
-              autoFocus
-              defaultValue={p.title}
-              maxLength={80}
-              aria-label="Page name"
-              onBlur={(e) => (rename(p.id, e.target.value), setRenaming(undefined))}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                if (e.key === 'Escape') setRenaming(undefined);
-              }}
-            />
-          ) : (
-            <span
-              key={p.id}
-              className={`notes-tab ${p.id === page.id ? 'on' : ''}`}
-              role="tab"
-              aria-selected={p.id === page.id}
-            >
-              <button
-                onClick={() => set({ active: p.id })}
-                onDoubleClick={() => setRenaming(p.id)}
-                title="Double-click to rename"
-              >
-                {p.title}
-              </button>
-              <button
-                className="x"
-                onClick={() => removePage(p.id)}
-                aria-label={`Delete ${p.title}`}
-                title="Delete page"
-              >
-                ✕
-              </button>
-            </span>
-          ),
-        )}
-        <button
-          className="notes-plus"
-          onClick={addPage}
-          disabled={notes.pages.length >= MAX_PAGES}
-          aria-label="New page"
-          title={notes.pages.length >= MAX_PAGES ? 'That is the most pages' : 'New page'}
-        >
-          ＋
-        </button>
-      </div>
-      {trash && (
-        <div className="notes-undo" role="status">
-          Page "{trash.page.title}" deleted
-          <button onClick={undo}>Undo</button>
-        </div>
-      )}
-      <div className="notes-tools">
-        <button onClick={() => wrap('**')} title="Bold (Ctrl+B)" aria-label="Bold">
-          <b>B</b>
-        </button>
-        <button onClick={() => wrap('*')} title="Italic (Ctrl+I)" aria-label="Italic">
-          <i>I</i>
-        </button>
-        <button onClick={() => prefix('# ')} aria-label="Heading 1" title="Heading 1">
-          H1
-        </button>
-        <button onClick={() => prefix('## ')} aria-label="Heading 2" title="Heading 2">
-          H2
-        </button>
-        <button onClick={() => prefix('### ')} aria-label="Heading 3" title="Heading 3">
-          H3
-        </button>
-        <button onClick={() => prefix('- ')} aria-label="Bullet list" title="Bullet list">
-          •
-        </button>
-        <button onClick={() => prefix('- [ ] ')} aria-label="Checklist" title="Checklist">
-          ☑
-        </button>
-        <button onClick={() => wrap('`')} aria-label="Code" title="Code">
-          {'</>'}
-        </button>
-        <button onClick={() => wrap('[', '](https://)', 'text')} aria-label="Link" title="Link">
-          🔗
-        </button>
-        <button onClick={attach} aria-label="Link to the file I am looking at" title="Link to the file I am looking at">
-          📎
-        </button>
-        <span className="sp" />
-        <span className="notes-seg">
-          <button className={preview ? '' : 'on'} onClick={() => setPreview(false)}>
-            Edit
-          </button>
-          <button className={preview ? 'on' : ''} onClick={() => setPreview(true)}>
-            Preview
-          </button>
-        </span>
-      </div>
-      {preview ? (
+    <>
+      {drag && (
         <div
-          className="notes-body notes-rendered"
-          onClick={clickRef}
-          dangerouslySetInnerHTML={{ __html: html || '<p class="muted">Nothing here yet.</p>' }}
-        />
-      ) : (
-        <textarea
-          ref={area}
-          className="notes-body notes-edit"
-          value={page.text}
-          maxLength={200_000}
-          placeholder={
-            'Write anything. Markdown works: # heading, **bold**, - list, - [ ] task.\nUse 📎 to link the file you are looking at.'
-          }
-          aria-label="Note text"
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onKey}
-          spellCheck={false}
+          className={`notes-snap ${drag.to}`}
+          style={notes.width ? { width: notes.width } : undefined}
+          aria-hidden="true"
         />
       )}
-      <footer>
-        <span>✓ Saved</span>
-        <span className="sp" />
-        <span className="notes-dl">
+      <aside
+        className={`notes-panel side-${side} ${drag ? 'moving' : ''}`}
+        aria-label="Notes"
+        ref={aside}
+        style={{
+          ...(notes.width ? { width: notes.width } : {}),
+          ...(drag ? { transform: `translateX(${drag.dx}px)` } : {}),
+        }}
+      >
+        <div
+          className="notes-grip"
+          role="separator"
+          aria-label="Resize notes"
+          onPointerDown={grip}
+          onDoubleClick={() => set({ width: undefined })}
+        />
+        <header onPointerDown={moveStart} title="Drag to move to the other side">
+          <img className="notes-ico" src={notesImg} alt="" />
+          <h3>Notes</h3>
           <button
-            onClick={() => (notes.pages.length > 1 ? setMenu(!menu) : dl(false))}
-            aria-label="Download as Markdown"
+            className={`nbtn ${list ? 'on' : ''}`}
+            onClick={() => (setList(!list), setFind(''))}
+            title="All pages"
+            aria-label="All pages"
           >
-            ⬇ Download .md{notes.pages.length > 1 ? ' ▾' : ''}
+            📁
           </button>
-          {menu && (
-            <span className="notes-menu">
-              <button onClick={() => dl(false)}>This page</button>
-              <button onClick={() => dl(true)}>All pages</button>
-            </span>
+          <button
+            className="nbtn"
+            onClick={() => set({ side: side === 'right' ? 'left' : 'right' })}
+            title="Move to the other side"
+            aria-label="Swap sides"
+          >
+            ⇄
+          </button>
+          <button className="nbtn" onClick={() => set({ open: false })} title="Close notes" aria-label="Close notes">
+            ✕
+          </button>
+        </header>
+        <div className="notes-tabs" role="tablist">
+          {visible.map((p) =>
+            renaming === p.id ? (
+              <input
+                key={p.id}
+                className="notes-rename"
+                autoFocus
+                defaultValue={p.title}
+                maxLength={80}
+                aria-label="Page name"
+                onBlur={(e) => (rename(p.id, e.target.value), setRenaming(undefined))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                  if (e.key === 'Escape') setRenaming(undefined);
+                }}
+              />
+            ) : (
+              <span
+                key={p.id}
+                className={`notes-tab ${p.id === page?.id ? 'on' : ''}`}
+                role="tab"
+                aria-selected={p.id === page?.id}
+              >
+                <button
+                  onClick={() => set({ active: p.id })}
+                  onDoubleClick={() => setRenaming(p.id)}
+                  title="Double-click to rename"
+                >
+                  {p.title}
+                </button>
+                <button
+                  className="x"
+                  onClick={() => closePage(p.id)}
+                  aria-label={`Close ${p.title}`}
+                  title="Close (it stays in All pages)"
+                >
+                  ✕
+                </button>
+              </span>
+            ),
           )}
-        </span>
-      </footer>
-    </aside>
+          <button
+            className="notes-plus"
+            onClick={addPage}
+            disabled={notes.pages.length >= MAX_PAGES}
+            aria-label="New page"
+            title={notes.pages.length >= MAX_PAGES ? 'That is the most pages' : 'New page'}
+          >
+            ＋
+          </button>
+        </div>
+        {list && (
+          <div className="notes-list" role="dialog" aria-label="All pages">
+            <input
+              autoFocus
+              value={find}
+              placeholder={`Find in ${notes.pages.length} page${notes.pages.length === 1 ? '' : 's'}…`}
+              aria-label="Find a page"
+              onChange={(e) => setFind(e.target.value)}
+              onKeyDown={(e) => e.key === 'Escape' && setList(false)}
+            />
+            <div className="notes-rows">
+              {notes.pages
+                .filter(
+                  (p) => !find.trim() || `${p.title}\n${p.text}`.toLowerCase().includes(find.trim().toLowerCase()),
+                )
+                .map((p) => (
+                  <div key={p.id} className={`notes-row ${p.closed ? 'closed' : ''}`}>
+                    <button className="open" onClick={() => openPage(p.id)} title="Open this page">
+                      <b>{p.title}</b>
+                      <small>{p.text.trim().split('\n')[0].slice(0, 60) || 'Empty'}</small>
+                    </button>
+                    {p.closed && <span className="state">closed</span>}
+                    <button
+                      className="del"
+                      onClick={() => removePage(p.id)}
+                      aria-label={`Delete ${p.title}`}
+                      title="Delete this page"
+                    >
+                      <span
+                        className="bin"
+                        style={{ WebkitMaskImage: `url(${binImg})`, maskImage: `url(${binImg})` }}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
+                ))}
+              {notes.pages.length === 0 && <div className="none">No pages yet. Press ＋ to start one.</div>}
+            </div>
+          </div>
+        )}
+        {trash && (
+          <div className="notes-undo" role="status">
+            Page "{trash.page.title}" deleted
+            <button onClick={undo}>Undo</button>
+          </div>
+        )}
+        <div className={`notes-tools ${page ? '' : 'off'}`}>
+          <button onClick={() => wrap('**')} title="Bold (Ctrl+B)" aria-label="Bold">
+            <b>B</b>
+          </button>
+          <button onClick={() => wrap('*')} title="Italic (Ctrl+I)" aria-label="Italic">
+            <i>I</i>
+          </button>
+          <button onClick={() => prefix('# ')} aria-label="Heading 1" title="Heading 1">
+            H1
+          </button>
+          <button onClick={() => prefix('## ')} aria-label="Heading 2" title="Heading 2">
+            H2
+          </button>
+          <button onClick={() => prefix('### ')} aria-label="Heading 3" title="Heading 3">
+            H3
+          </button>
+          <button onClick={() => prefix('- ')} aria-label="Bullet list" title="Bullet list">
+            •
+          </button>
+          <button onClick={() => prefix('- [ ] ')} aria-label="Checklist" title="Checklist">
+            ☑
+          </button>
+          <button onClick={() => wrap('`')} aria-label="Code" title="Code">
+            {'</>'}
+          </button>
+          <button onClick={() => wrap('[', '](https://)', 'text')} aria-label="Link" title="Link">
+            🔗
+          </button>
+          <button
+            onClick={attach}
+            aria-label="Link to the file I am looking at"
+            title="Link to the file I am looking at"
+          >
+            📎
+          </button>
+          <span className="sp" />
+          <span className="notes-seg">
+            <button className={preview ? '' : 'on'} onClick={() => setPreview(false)}>
+              Edit
+            </button>
+            <button className={preview ? 'on' : ''} onClick={() => setPreview(true)}>
+              Preview
+            </button>
+          </span>
+        </div>
+        {!page ? (
+          <div className="notes-body notes-empty">
+            Every page is closed.
+            <br />
+            Press ＋ for a new one, or 📁 to open one you saved.
+          </div>
+        ) : preview ? (
+          <div
+            className="notes-body notes-rendered"
+            onClick={clickRef}
+            dangerouslySetInnerHTML={{ __html: html || '<p class="muted">Nothing here yet.</p>' }}
+          />
+        ) : (
+          <textarea
+            ref={area}
+            className="notes-body notes-edit"
+            value={page.text}
+            maxLength={200_000}
+            placeholder={
+              'Write anything. Markdown works: # heading, **bold**, - list, - [ ] task.\nUse 📎 to link the file you are looking at.'
+            }
+            aria-label="Note text"
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={onKey}
+            spellCheck={false}
+          />
+        )}
+        <footer>
+          <span className={saved?.bad ? 'bad' : ''} role="status" title={saved?.text}>
+            {saved?.text ?? '✓ Saved'}
+          </span>
+          <span className="sp" />
+          <span className="notes-dl">
+            <button onClick={() => setMenu(!menu)} aria-label="Export notes" aria-expanded={menu}>
+              ⬇ Export ▾
+            </button>
+            {menu && (
+              <span className="notes-menu">
+                <button onClick={() => dl(false)} disabled={!page}>
+                  Download this page
+                </button>
+                {notes.pages.length > 1 && <button onClick={() => dl(true)}>Download all pages</button>}
+                <button
+                  onClick={() => saveInProject(false)}
+                  disabled={!page}
+                  title="Into the project's .codemap/notes folder"
+                >
+                  Save this page in the project
+                </button>
+                {notes.pages.length > 1 && (
+                  <button onClick={() => saveInProject(true)} title="Into the project's .codemap/notes folder">
+                    Save all pages in the project
+                  </button>
+                )}
+              </span>
+            )}
+          </span>
+        </footer>
+      </aside>
+    </>
   );
 }

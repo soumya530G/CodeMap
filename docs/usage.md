@@ -35,7 +35,7 @@ On the canvas toolbar: **Undo**, **🔭 Visualize all** (opens every file the bo
 
 **Code drawer.** Hover a row and click `</>` to read the code behind it, in a panel on the right, next to the exact lines that use it. The panel is resizable: drag its left edge (double-click resets it), use the arrow keys on the edge, or press **⤢** to fit the width to the code. The width is remembered.
 
-![The code drawer](screenshots/code-drawer.png)
+![The code panel](screenshots/code-drawer.png)
 
 **API.** Client files on the left, endpoints in the middle, the server code that handles them on the right. Calls that match no route, and calls to other
 services, are shown too.
@@ -44,6 +44,8 @@ services, are shown too.
 
 Also: **search** across files, functions, folders and endpoints; **filters** per tab; a **Start here** card with a best-guess place to begin; ⓘ on any box (turn on **Details for debugging** in Filters) to see
 what the analyzer found in that file; **Tidy up** to arrange boxes neatly; PNG export; light and dark (follows your system) and a **Compact** text size (in ⚙ Filters).
+
+![Light mode](screenshots/relations-light.png)
 
 ![Dark mode](screenshots/relations-dark.png)
 
@@ -76,9 +78,13 @@ Open a file's code with its `</>` button. Press **＋** in the code panel's tab 
 
 **Side by side:** turn on the _Side by side_ switch in the tab strip to see the active file and one other next to each other. Click a tab that is not on screen and it takes the active column while the file you had stays beside it; the blue mark shows which column is active. Each column has its own ✕ and 🗺. The switch itself is remembered per project, and needs a window at least 1100 px wide (on a narrower one the panel shows one file and the switch is greyed out).
 
+![Two files side by side](screenshots/side-by-side.png)
+
 ### Notes
 
 Press the 📝 button (or `Alt+N`) to open a notes panel beside whatever you are looking at. It stays open when you change tabs.
+
+![Notes beside the map](screenshots/notes.png)
 
 - **Pages:** the ＋ adds one (up to 20), double-click a name to rename it. ✕ only closes a page (it is kept); the 📁 list shows every page, with a search box, and is where you delete one (with a short Undo).
 - **Writing:** Markdown, with buttons for bold, italic, headings, lists, checklists, code and links. **Preview** shows it formatted. It saves as you type.

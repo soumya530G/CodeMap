@@ -331,11 +331,25 @@ function AppInner() {
     else setToast({ id: Date.now(), text: `"${path}" is not in this project (any more).` });
   };
 
+  // The code panel only opens when you open it, and moving to another tab (Tree, Relations, API…) closes it. The 🗺 button inside the
+  // panel is the exception: it jumps to the map on purpose, and the panel stays.
+  const keepCode = useRef(false);
   const codeTabs = useCodeTabsState(
     (id) => !!idx?.byId.has(id),
     !!notes?.open,
-    (id) => openFile(id),
+    (id) => {
+      keepCode.current = true;
+      setTimeout(() => (keepCode.current = false), 500);
+      openFile(id);
+    },
   );
+  const lastTab = useRef(tab);
+  useEffect(() => {
+    if (lastTab.current === tab) return;
+    lastTab.current = tab;
+    if (keepCode.current) keepCode.current = false;
+    else codeTabs.setCode(undefined);
+  }, [tab]);
 
   const [changesOpen, setChangesOpen] = useState(false); // the 🔀 Changes panel
   const [changes, setChanges] = useState<ChangesState>({ status: 'idle' });

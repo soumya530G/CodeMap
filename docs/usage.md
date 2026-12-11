@@ -72,7 +72,9 @@ You can also link straight to a view: `/?file=file:src/app.ts` opens a file in R
 
 ### Several files in the code panel
 
-Open a file's code with its `</>` button. Press **＋** in the code panel's tab strip to open another file there by name, so you can flip between them (up to 3 files, or 2 while Notes is open). A plain `</>` click replaces the file you are looking at. **🗺** shows the active file on the map. The tabs stay open when you change between Relations and API and are remembered per project.
+Open a file's code with its `</>` button. Press **＋** in the code panel's tab strip to open another file there by name, so you can flip between them (up to 3 files, or 2 while Notes is open). A plain `</>` click replaces the file you are looking at. **🗺** shows the active file on the map. The panel only opens when you open it: moving to another tab (Tree, Relations, API…) closes it, and so does a reload. Pressing **🗺** is the exception, since it jumps to the map on purpose and the panel stays. A click anywhere else closes the ＋ file picker.
+
+**Side by side:** turn on the _Side by side_ switch in the tab strip to see the active file and one other next to each other. Click a tab that is not on screen and it takes the active column while the file you had stays beside it; the blue mark shows which column is active. Each column has its own ✕ and 🗺. The switch itself is remembered per project, and needs a window at least 1100 px wide (on a narrower one the panel shows one file and the switch is greyed out).
 
 ### Notes
 

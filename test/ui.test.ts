@@ -4230,7 +4230,7 @@ test(
 );
 
 test(
-  '🗂 code tabs: open several files, switch, limits (3, or 2 with Notes), survive a change of tab and a reload, show on map',
+  '🗂 code tabs: open several files, switch, limits (3, or 2 with Notes), closed by a change of tab or a reload, ＋ picker closes on a click elsewhere, show on map',
   { skip },
   async () => {
     await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
@@ -4275,15 +4275,26 @@ test(
       code: 'Escape',
       windowsVirtualKeyCode: 27,
     });
-    // the tabs survive a change of tab (the panel is kept by the app), and are saved on the server
+    // a click anywhere else closes the ＋ picker; its own button toggles it
+    await b.click('.drawer .cplus');
+    await b.waitFor(`document.querySelector('.cpick input')`);
+    await realClick(`document.querySelector('.react-flow__pane')`);
+    await b.waitFor(`document.querySelector('.cpick') === null`);
+    // moving to another tab closes the panel, and it stays closed (and nothing is kept on the server)
     await b.click('nav button', 'API');
-    await b.waitFor(`document.querySelector('.drawer .ctab')`);
-    assert.equal((await tabNames()).length, 3, 'still three on the API tab');
+    await b.waitFor(`!document.querySelector('.drawer')`);
+    await b.click('nav button', 'Relations');
+    await b.waitFor(`document.querySelector('.card')`);
     await sleep(700);
-    assert.deepEqual(
-      (await saved()).tabs.map((t: { fileId: string }) => t.fileId),
-      ['file:a.py', 'file:c.py', 'file:d.py'],
-    );
+    assert.equal(await b.eval(`!!document.querySelector('.drawer')`), false, 'coming back does not reopen it');
+    assert.deepEqual((await saved()).tabs, [], 'the open files are not kept');
+    // open it again yourself
+    await b.click('.card .codebtn-head');
+    await b.waitFor(`document.querySelector('.drawer .ln')`);
+    await add('c.py');
+    await b.waitFor(`document.querySelectorAll('.drawer .ctab').length === 2`);
+    await add('d.py');
+    await b.waitFor(`document.querySelectorAll('.drawer .ctab').length === 3`);
     // 🗺 Show on map: the active file's box opens in Relations
     await b.click('.drawer .cmap');
     await b.waitFor(`document.querySelector('.card')`);
@@ -4303,12 +4314,15 @@ test(
       code: 'Escape',
       windowsVirtualKeyCode: 27,
     });
-    // a reload brings the open files back
+    // a reload does not open the panel by itself
     await sleep(700);
-    const before = await tabNames();
     await b.goto(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
-    await b.waitFor(`document.querySelector('.drawer .ctab')`);
-    assert.deepEqual(await tabNames(), before);
+    await sleep(500);
+    assert.equal(await b.eval(`!!document.querySelector('.drawer')`), false, 'closed after a reload');
+    await b.click('.card .codebtn-head');
+    await b.waitFor(`document.querySelector('.drawer .ln')`);
+    await add('c.py');
+    await b.waitFor(`document.querySelectorAll('.drawer .ctab').length === 2`);
     // closing the last tabs closes the panel
     await b.click('.drawer .ctab .x', '');
     await b.click('.drawer .ctab .x', '');
@@ -4445,5 +4459,179 @@ test(
     assert.equal((await post({ 'content-type': 'text/plain' })).status, 415);
     assert.equal(existsSync('test/.tmp-cap/notesave/.codemap'), false, 'refused requests wrote nothing');
     assert.equal((await post({ 'content-type': 'application/json' })).status, 200, 'the page itself can');
+  },
+);
+
+test(
+  '🗂 code tabs: "Side by side" is off by default, shows the active file and one other in two columns, and is remembered',
+  { skip },
+  async () => {
+    await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+    const saved = async () => (await (await fetch(`${calls}/state`)).json()).project.codeTabs;
+    const panes = () =>
+      b.eval<string[]>(
+        `[...document.querySelectorAll('.drawer .pane')].map(p => p.querySelector('.dbody').textContent)`,
+      );
+    const shownTabs = () =>
+      b.eval<string[]>(`[...document.querySelectorAll('.drawer .ctab.on > button:not(.x)')].map(x => x.textContent)`);
+    const add = async (q: string) => {
+      await b.click('.drawer .cplus');
+      await b.waitFor(`document.querySelector('.cpick input')`);
+      await b.type('.cpick input', q);
+      await b.waitFor(`document.querySelector('.cpick .phit')`);
+      await b.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Enter',
+        code: 'Enter',
+        windowsVirtualKeyCode: 13,
+      });
+    };
+    await b.click('.card .codebtn-head');
+    await b.waitFor(`document.querySelector('.drawer .ln')`);
+    await add('c.py');
+    await b.waitFor(`document.querySelectorAll('.drawer .ctab').length === 2`);
+    await add('d.py');
+    await b.waitFor(`document.querySelectorAll('.drawer .ctab').length === 3`);
+    // off by default: one file on screen
+    assert.equal(await b.eval(`document.querySelectorAll('.drawer .pane').length`), 1);
+    assert.equal(await b.eval(`document.querySelector('.csplit input').checked`), false);
+    // switch it on: the active file (d.py) and the one before it (c.py), left to right in tab order
+    await b.click('.csplit');
+    await b.waitFor(`document.querySelectorAll('.drawer .pane').length === 2`);
+    await b.waitFor(
+      `document.querySelectorAll('.drawer .dbody')[0].textContent.includes('def leaf') && document.querySelectorAll('.drawer .dbody')[1].textContent.includes('def ping')`,
+    );
+    assert.deepEqual(await shownTabs(), ['c.py', 'd.py']);
+    assert.equal(
+      await b.eval(`document.querySelectorAll('.drawer .pmap').length`),
+      2,
+      'each column can show its own file on the map',
+    );
+    // a tab that is not on screen: it becomes the active one, and the file that was active stays beside it
+    await b.click('.drawer .ctab > button', 'a.py');
+    await b.waitFor(`document.querySelectorAll('.drawer .dbody')[0].textContent.includes('from b import mid')`);
+    assert.deepEqual(await shownTabs(), ['a.py', 'd.py']);
+    assert.match((await panes())[1], /def ping/);
+    // clicking in the other column moves the focus there (the blue mark), nothing is reloaded or lost
+    await realClick(`document.querySelectorAll('.drawer .pane')[1].querySelector('header')`);
+    await b.waitFor(`document.querySelectorAll('.drawer .pane')[1].classList.contains('focus')`);
+    assert.deepEqual(await shownTabs(), ['a.py', 'd.py']);
+    // the switch is remembered (saved on the server); the files are not, and the panel stays closed after a reload
+    await sleep(700);
+    assert.equal((await saved()).split, true);
+    await b.goto(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+    await sleep(500);
+    assert.equal(await b.eval(`!!document.querySelector('.drawer')`), false, 'closed after a reload');
+    await b.click('.card .codebtn-head');
+    await b.waitFor(`document.querySelector('.drawer .ln')`);
+    await add('c.py');
+    await add('d.py');
+    await b.waitFor(`document.querySelectorAll('.drawer .ctab').length === 3`);
+    await b.waitFor(`document.querySelectorAll('.drawer .pane').length === 2`); // the switch was still on
+    assert.equal(await b.eval(`document.querySelector('.csplit input').checked`), true);
+    // closing a file in one column: the other stays; down to one file there is one column (the switch stays on)
+    await b.eval(`document.querySelectorAll('.drawer .pane')[0].querySelector('.start-x').click()`);
+    await b.waitFor(`document.querySelectorAll('.drawer .ctab').length === 2`);
+    assert.equal((await shownTabs()).length, 2, 'two files left, still side by side');
+    await b.eval(`document.querySelectorAll('.drawer .pane')[0].querySelector('.start-x').click()`);
+    await b.waitFor(
+      `document.querySelectorAll('.drawer .ctab').length === 1 && document.querySelectorAll('.drawer .pane').length === 1`,
+    );
+    assert.equal(await b.eval(`document.querySelector('.csplit input').checked`), true, 'the switch is still on');
+    // a window too narrow for two columns: the switch is unavailable and one file is shown
+    await add('b.py');
+    await b.waitFor(`document.querySelectorAll('.drawer .pane').length === 2`);
+    await b.send('Emulation.setDeviceMetricsOverride', {
+      width: 900,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    try {
+      await b.waitFor(`document.querySelectorAll('.drawer .pane').length === 1`);
+      assert.equal(await b.eval(`document.querySelector('.csplit input').disabled`), true);
+    } finally {
+      // back to the size every test here uses (clearing the override would give the real, smaller window)
+      await b.send('Emulation.setDeviceMetricsOverride', {
+        width: 1500,
+        height: 950,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+    }
+    await b.waitFor(`document.querySelectorAll('.drawer .pane').length === 2`);
+  },
+);
+
+test(
+  'The search results close when you click anywhere else, also on the map (which keeps the box focused)',
+  { skip },
+  async () => {
+    await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+    // the map's pan/zoom cancels the mouse-down, so the browser does not move the focus away from the box by itself
+    await b.eval(
+      `document.querySelector('.react-flow__pane').addEventListener('mousedown', (e) => e.preventDefault())`,
+    );
+    const open = () => b.eval<boolean>(`document.querySelector('.search .results') !== null`);
+    const focused = () => b.eval<boolean>(`document.activeElement === document.querySelector('.search input')`);
+    for (const target of ['.react-flow__pane', 'header h1']) {
+      await realClick(`document.querySelector('.search input')`);
+      await b.waitFor(`document.querySelector('.search .results')`);
+      assert.equal(await open(), true, 'opens on click');
+      await realClick(`document.querySelector('${target}')`);
+      await b.waitFor(`document.querySelector('.search .results') === null`);
+      assert.equal(await focused(), false, `the box is let go after a click on ${target}`);
+    }
+    // clicking inside the box (a result) still works: it is not closed by its own click
+    await realClick(`document.querySelector('.search input')`);
+    await b.type('.search input', 'mid');
+    await b.waitFor(`document.querySelector('.search .hit')`);
+    assert.equal(await b.eval(`document.querySelector('.search input').value`), 'mid');
+  },
+);
+
+test('Notes: the Pages list and the Export menu close when you click anywhere else', { skip }, async () => {
+  await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.tnode, .card')`);
+  await b.click('.tab-notes');
+  await b.waitFor(`document.querySelector('.notes-panel textarea, aside.notes textarea')`);
+  const here = (sel: string) => b.eval<boolean>(`document.querySelector('${sel}') !== null`);
+  // the Pages list: stays open while you use it, closes on a click outside it (the map, the Notes text)
+  for (const outside of ['.react-flow__pane', 'aside.notes textarea, .notes-panel textarea']) {
+    await realClick(`document.querySelector('button[aria-label="All pages"]')`);
+    await b.waitFor(`document.querySelector('.notes-list')`);
+    await realClick(`document.querySelector('.notes-list input')`); // clicking inside it keeps it open
+    await sleep(150);
+    assert.equal(await here('.notes-list'), true, 'still open after a click inside');
+    await realClick(`document.querySelector('${outside}')`);
+    await b.waitFor(`document.querySelector('.notes-list') === null`);
+  }
+  // its own button still toggles it
+  await realClick(`document.querySelector('button[aria-label="All pages"]')`);
+  await b.waitFor(`document.querySelector('.notes-list')`);
+  await realClick(`document.querySelector('button[aria-label="All pages"]')`);
+  await b.waitFor(`document.querySelector('.notes-list') === null`);
+  // the Export menu: the same
+  await realClick(`document.querySelector('button[aria-label="Export notes"]')`);
+  await b.waitFor(`document.querySelector('.notes-menu')`);
+  await realClick(`document.querySelector('.react-flow__pane')`);
+  await b.waitFor(`document.querySelector('.notes-menu') === null`);
+});
+
+test(
+  '🗂 code panel: 🗺 from the API tab jumps to the map and keeps the panel; a plain tab change closes it',
+  { skip },
+  async () => {
+    await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+    await b.click('nav button', 'API');
+    await b.waitFor(`document.querySelector('.codebtn-head')`);
+    await b.click('.codebtn-head');
+    await b.waitFor(`document.querySelector('.drawer .ln')`);
+    await b.click('.drawer .cmap');
+    await b.waitFor(`document.querySelector('.card')`); // now on Relations
+    await sleep(700);
+    assert.equal(await b.eval(`!!document.querySelector('.drawer')`), true, 'the panel stayed open after 🗺');
+    // …and from here an ordinary move to another tab closes it
+    await b.click('nav button', 'API');
+    await b.waitFor(`!document.querySelector('.drawer')`);
   },
 );

@@ -4,16 +4,30 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
-- Notes: an Export menu. Download as Markdown, or save a page (or all pages) into the project's `.codemap/notes/` folder (git ignores it by default). Not offered for repositories opened by link.
+## [0.2.0] - 2026-12-11
 
-- Sync now says what it is doing: the button spins, then a small bubble reports "Already up to date" or how many files are new, edited and removed.
+### Added
 
-- Notes: ✕ on a page closes it (it is kept); a 📁 list shows every page with search and is where pages are deleted. Drag the Notes header to move the panel to the other side. New paper and bin icons.
-
-- Code panel tabs: open up to 3 files (2 while Notes is open) as tabs, add one with ＋ (search by name), 🗺 shows the active file on the map. The tabs stay when you switch between Relations and API, and are remembered per project.
-
-- Notes: a 📝 panel (Alt+N) with pages, a small Markdown toolbar, Edit/Preview, autosave, links to files, and Markdown download. It stays open across tabs and reloads, sits next to the code panel, and can swap sides.
+- **Notes.** A 📝 panel (Alt+N) beside whatever you are looking at, kept per project.
+  - Several pages (up to 20): ＋ adds one, double-click renames. ✕ only closes a page; the 📁 list shows every page, with search, and is where a page is deleted (with a short Undo).
+  - A small Markdown toolbar (bold, italic, headings, lists, checklists, code, links), Edit / Preview, and autosave.
+  - 📎 links a page to the file you are looking at; clicking the link in Preview opens it.
+  - Drag the header (or press ⇄) to move the panel to the other side of the code panel; resize it by its edge.
+  - **Export:** download one page or all pages as Markdown, or save them into the project's `.codemap/notes/` folder. The first save adds a `.gitignore` there so the notes stay out of git. Not offered for repositories opened by link.
+- **Several files in the code panel.** Open up to 3 files as tabs (2 while Notes is open) and add one with ＋ (search by name). 🗺 shows the active file on the map.
+- **Side by side.** A switch in the tab strip shows the active file and one other in two columns. Off by default, remembered per project, needs a window at least 1100 px wide.
+- **Sync feedback.** The Sync button spins, then a small bubble says "Already up to date" or how many files are new, edited and removed.
 - Removed files show as faded ghosts in the Tree when Diff colouring is on; Clear all on the Map clears everything.
+- `$BROWSER` is respected when CodeMap opens your browser (first entry of the list, `%s` for the link, no shell; falls back to the system opener).
+- New cow logo and browser tab icon, plus new notes and bin icons. Icon credits are in `THIRD_PARTY_NOTICES.md`.
+
+### Changed
+
+- **Saved state now lives in the XDG data folder** (`$XDG_DATA_HOME/codemap/`, default `~/.local/share/codemap/`; `%LOCALAPPDATA%` on Windows). Settings that follow you everywhere stay in the config folder. Old files in the config folder are still read, and your first save carries them across; nothing is deleted.
+- The code panel only opens when you open it. Changing tab or reloading closes it (🗺 keeps it open). The Side by side switch is the only part remembered.
+- A click anywhere else now closes the search results, the ＋ file picker, and the Notes Pages list and Export menu.
+- Image and font files are served with their real content types instead of a generic one.
+- The `.codemap` folder is ignored when scanning a project.
 
 ## [0.1.0] - 2026-12-04
 

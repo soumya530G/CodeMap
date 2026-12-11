@@ -40,6 +40,7 @@ export function SearchBox({
     return () => clearInterval(id);
   }, [focused, q]);
   const input = useRef<HTMLInputElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
   const [pasted, setPasted] = useState<AskResult>(); // a pasted error trace (it has several lines, which a one-line box would flatten, so it is read at paste time)
   const asked = useMemo(() => pasted ?? parseAsk(idx, q), [idx, q, pasted]); // "blast X", "path A B", "dead": questions instead of a search
   const hits = useMemo(() => (asked ? [] : search(items, q)), [items, q, asked]);
@@ -90,6 +91,17 @@ export function SearchBox({
     return () => window.removeEventListener('codemap:search', h);
   }, []);
 
+  // a click anywhere outside the box closes the results (the map keeps the box focused when clicked, so blur alone is not enough)
+  useEffect(() => {
+    const h = (e: PointerEvent) => {
+      if (wrap.current?.contains(e.target as Node)) return;
+      setOpen(false);
+      if (document.activeElement === input.current) input.current?.blur();
+    };
+    document.addEventListener('pointerdown', h, true);
+    return () => document.removeEventListener('pointerdown', h, true);
+  }, []);
+
   // "/" or Ctrl/Cmd+K focuses the box from anywhere
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -120,7 +132,7 @@ export function SearchBox({
   };
 
   return (
-    <div className="search">
+    <div className="search" ref={wrap}>
       <input
         ref={input}
         value={q}

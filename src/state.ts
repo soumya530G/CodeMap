@@ -46,6 +46,8 @@ export interface ProjectState {
 export interface SavedCodeTabs {
   tabs: { fileId: string; symbolId?: string }[];
   active: number;
+  split?: boolean; // "view side by side": the active file and one other, in two columns
+  partner?: number; // the tab shown next to the active one while split
 }
 export const CODE_TABS_MAX = 3;
 
@@ -63,8 +65,20 @@ export function sanitizeCodeTabs(c: unknown): SavedCodeTabs | string {
       return 'a code tab symbolId must be a string';
     tabs.push(q.symbolId === undefined ? { fileId: q.fileId } : { fileId: q.fileId, symbolId: q.symbolId });
   }
+  if (o.split !== undefined && typeof o.split !== 'boolean') return 'codeTabs.split must be true or false';
   const a = typeof o.active === 'number' && Number.isInteger(o.active) ? o.active : 0;
-  return { tabs, active: Math.min(Math.max(a, 0), Math.max(tabs.length - 1, 0)) };
+  const active = Math.min(Math.max(a, 0), Math.max(tabs.length - 1, 0));
+  const out: SavedCodeTabs = { tabs, active };
+  if (o.split) out.split = true;
+  if (
+    typeof o.partner === 'number' &&
+    Number.isInteger(o.partner) &&
+    o.partner >= 0 &&
+    o.partner < tabs.length &&
+    o.partner !== active
+  )
+    out.partner = o.partner;
+  return out;
 }
 /** The Notes panel: pages of Markdown plus whether it is open and how wide. */
 export interface SavedNotes {

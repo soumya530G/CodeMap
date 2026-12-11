@@ -64,6 +64,18 @@ export function NotesPanel({
   const page = visible.find((p) => p.id === notes.active) ?? visible[0]; // undefined: every page is closed
   const html = useMemo(() => (preview && page ? renderMarkdown(page.text) : ''), [preview, page?.text]);
 
+  // a click anywhere else closes the Pages list and the Export menu (the list's own button and the list itself do not count)
+  useEffect(() => {
+    if (!list && !menu) return;
+    const h = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (list && !t?.closest('.notes-list, button[aria-label="All pages"]')) setList(false);
+      if (menu && !t?.closest('.notes-dl')) setMenu(false);
+    };
+    document.addEventListener('pointerdown', h, true);
+    return () => document.removeEventListener('pointerdown', h, true);
+  }, [list, menu]);
+
   // ready to type as soon as the panel opens (and when you switch page or go back to Edit)
   useEffect(() => {
     if (!preview) area.current?.focus();

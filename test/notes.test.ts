@@ -121,6 +121,35 @@ test('saved code tabs are validated: at most 3 files, only file and symbol ids, 
   assert.ok(bad('nope'), 'must be an object');
 });
 
+test('saved side-by-side state: the switch and the partner file are kept only when they make sense', () => {
+  const get = (codeTabs: unknown) =>
+    (sanitize({ project: { codeTabs } }) as { project: { codeTabs: { split?: boolean; partner?: number } } }).project
+      .codeTabs;
+  const tabs = [{ fileId: 'file:a.py' }, { fileId: 'file:b.py' }, { fileId: 'file:c.py' }];
+  assert.deepEqual(
+    {
+      split: get({ tabs, active: 0, split: true, partner: 2 }).split,
+      partner: get({ tabs, active: 0, split: true, partner: 2 }).partner,
+    },
+    { split: true, partner: 2 },
+  );
+  assert.equal(get({ tabs, active: 0 }).split, undefined, 'off by default, nothing stored');
+  assert.equal(
+    get({ tabs, active: 0, split: true, partner: 7 }).partner,
+    undefined,
+    'a partner out of range is dropped',
+  );
+  assert.equal(
+    get({ tabs, active: 1, split: true, partner: 1 }).partner,
+    undefined,
+    'the active file is not its own partner',
+  );
+  assert.ok(
+    typeof sanitize({ project: { codeTabs: { tabs, active: 0, split: 'yes' } } }) === 'string',
+    'split must be true or false',
+  );
+});
+
 import {
   mkdirSync,
   mkdtempSync,

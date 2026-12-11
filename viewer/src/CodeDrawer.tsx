@@ -205,6 +205,19 @@ function TabStrip({ idx }: { idx: Index }) {
     const n = idx.byId.get(t.symbolId ?? t.fileId);
     return n?.name ?? t.fileId;
   };
+  // a click anywhere else closes the picker (its own box and the ＋ button do not count)
+  useEffect(() => {
+    if (!adding) return;
+    const h = (e: PointerEvent) => {
+      if (!(e.target as Element | null)?.closest('.cpick, .cplus')) {
+        setAdding(false);
+        setQ('');
+        setNote('');
+      }
+    };
+    document.addEventListener('pointerdown', h, true);
+    return () => document.removeEventListener('pointerdown', h, true);
+  }, [adding]);
   const pick = (id: string) => {
     const n = idx.byId.get(id);
     if (!n?.path) return;
@@ -223,7 +236,7 @@ function TabStrip({ idx }: { idx: Index }) {
       {ct.tabs.map((t, i) => (
         <span
           key={keyOf(t)}
-          className={`ctab ${i === ct.active ? 'on' : ''}`}
+          className={`ctab ${ct.shown.includes(i) ? 'on' : ''} ${i === ct.active ? 'cur' : ''}`}
           role="tab"
           aria-selected={i === ct.active}
         >
@@ -246,14 +259,31 @@ function TabStrip({ idx }: { idx: Index }) {
       >
         ＋
       </button>
-      <button
-        className="cmap"
-        onClick={() => ct.code && ct.showOnMap(ct.code.fileId)}
-        aria-label="Show this file on the map"
-        title="Show this file on the map"
+      <span className="csp" />
+      {!(ct.split && ct.canSplit && ct.shown.length > 1) && (
+        <button
+          className="cmap"
+          onClick={() => ct.code && ct.showOnMap(ct.code.fileId)}
+          aria-label="Show this file on the map"
+          title="Show this file on the map"
+        >
+          <MapIcon />
+        </button>
+      )}
+      <label
+        className={`csplit ${ct.canSplit ? '' : 'off'}`}
+        title={ct.canSplit ? 'Two files next to each other' : 'The window is too narrow for two columns'}
       >
-        <MapIcon />
-      </button>
+        <input
+          type="checkbox"
+          role="switch"
+          checked={ct.split && ct.canSplit}
+          disabled={!ct.canSplit}
+          onChange={(e) => ct.setSplit(e.target.checked)}
+        />
+        <span className="sw" aria-hidden="true" />
+        Side by side
+      </label>
       {adding && (
         <div className="cpick">
           <input
@@ -287,94 +317,40 @@ function TabStrip({ idx }: { idx: Index }) {
   );
 }
 
-export function CodeDrawer({
+/** One file in the code panel: what it is, what it does, where it is used. Shown once, or twice when the panel is side by side. */
+function CodePane({
   idx,
   info,
   onClose,
   onBlast,
   onPath,
+  twoColumns,
+  focused,
+  onFocus,
+  showWide,
+  isWide,
+  onWide,
 }: {
   idx: Index;
   info: CodeInfo;
   onClose: () => void;
   onBlast?: (id: string) => void;
   onPath?: (from: string, to: string) => void;
+  twoColumns: boolean;
+  focused: boolean;
+  onFocus: () => void;
+  showWide: boolean;
+  isWide: boolean;
+  onWide: () => void;
 }) {
   const ct = useCodeTabs();
-  const closeOne = ct.tabs.length ? () => ct.closeTab(ct.active) : onClose;
   const [picking, setPicking] = useState(false);
-  // the panel's width: drag its left edge, or ⤢ for a wide one (remembered in this browser; double-click the edge to put it back)
-  const MIN_W = 360,
-    MAX_FRAC = 0.8;
-  /** The width that shows the longest line without scrolling sideways (never more than 80% of the window). */
-  const fit = () => {
-    const a = aside.current,
-      cap = Math.round(window.innerWidth * MAX_FRAC);
-    if (!a) return cap;
-    const chrome =
-      a.offsetWidth -
-      Math.min(...[...a.querySelectorAll<HTMLElement>('.code')].map((c) => c.clientWidth), a.offsetWidth); // what is not code: padding, the scrollbar
-    const need = Math.max(0, ...[...a.querySelectorAll<HTMLElement>('.code')].map((c) => c.scrollWidth)) + chrome + 12;
-    return need > a.offsetWidth + 4 ? Math.min(need, cap) : cap; // everything already fits: just give it more room
-  };
-  const [w, setW] = useState<number | undefined>(() => {
-    try {
-      const v = Number(localStorage.getItem('codemap.drawerW'));
-      return v >= MIN_W ? v : undefined;
-    } catch {
-      return undefined;
-    }
-  });
-  const aside = useRef<HTMLElement>(null);
-  const setWidth = (v: number | undefined) => {
-    const next = v === undefined ? undefined : Math.round(Math.min(Math.max(v, MIN_W), window.innerWidth * 0.85));
-    setW(next);
-    try {
-      next === undefined
-        ? localStorage.removeItem('codemap.drawerW')
-        : localStorage.setItem('codemap.drawerW', String(next));
-    } catch {
-      /* not remembered */
-    }
-  };
-  useEffect(() => {
-    const root = document.documentElement.style;
-    if (w) root.setProperty('--drawer-w', `${Math.min(w, window.innerWidth * 0.85)}px`);
-    else root.removeProperty('--drawer-w');
-    return () => {
-      root.removeProperty('--drawer-w');
-    };
-  }, [w]);
-  const grip = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const x0 = e.clientX,
-      w0 = aside.current?.offsetWidth ?? 560,
-      el = e.currentTarget;
-    el.setPointerCapture(e.pointerId);
-    const move = (m: PointerEvent) => setWidth(w0 + (x0 - m.clientX));
-    const up = () => {
-      el.removeEventListener('pointermove', move);
-      el.removeEventListener('pointerup', up);
-      el.removeEventListener('pointercancel', up);
-    };
-    el.addEventListener('pointermove', move);
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
-  };
-  const isWide = !!w;
   const subject = info.symbolId ?? info.fileId; // what the two questions are about
   const file = idx.byId.get(info.fileId)!;
   const sym = info.symbolId ? idx.byId.get(info.symbolId) : undefined;
   const caller = info.callerId ? idx.byId.get(info.callerId) : undefined;
   const [whole, setWhole] = useState(false);
 
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !/^(INPUT|TEXTAREA)$/.test((e.target as HTMLElement)?.tagName)) closeOne();
-    };
-    window.addEventListener('keydown', h);
-    return () => window.removeEventListener('keydown', h);
-  }, [closeOne]);
   useEffect(() => {
     setWhole(false);
     setPicking(false);
@@ -399,39 +375,34 @@ export function CodeDrawer({
   const openInEditor = def.data ? `vscode://file/${def.data.abs}:${start}` : undefined;
 
   return (
-    <aside className="drawer" aria-label="Code" ref={aside}>
-      <div
-        className="drawer-grip"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Drag to resize the code panel"
-        title="Drag to resize · double-click to reset"
-        tabIndex={0}
-        onPointerDown={grip}
-        onDoubleClick={() => setWidth(undefined)}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-            e.preventDefault();
-            setWidth((aside.current?.offsetWidth ?? 560) + (e.key === 'ArrowLeft' ? 40 : -40));
-          }
-        }}
-      />
-      <TabStrip idx={idx} />
+    <section className={`pane ${twoColumns ? 'two' : ''} ${focused ? 'focus' : ''}`} onMouseDown={onFocus}>
       <header>
         <div className="dt">
           <span className="dot" style={{ background: colorOf(file) }} />
           <b>{title}</b>
           {pkg ? <span className="kind">package</span> : sym?.symKind && <span className="kind">{sym.symKind}</span>}
         </div>
-        <button
-          className="drawer-wide"
-          onClick={() => setWidth(isWide ? undefined : fit())}
-          title={isWide ? 'Back to the usual width' : 'Fit the width to the code'}
-          aria-label={isWide ? 'Narrow the code panel' : 'Fit the code panel to the code'}
-        >
-          {isWide ? '⤡' : '⤢'}
-        </button>
-        <button className="start-x" onClick={closeOne} title="Close (Esc)">
+        {twoColumns && (
+          <button
+            className="cmap pmap"
+            onClick={() => ct.showOnMap(info.fileId)}
+            aria-label="Show this file on the map"
+            title="Show this file on the map"
+          >
+            <MapIcon />
+          </button>
+        )}
+        {showWide && (
+          <button
+            className="drawer-wide"
+            onClick={onWide}
+            title={isWide ? 'Back to the usual width' : 'Fit the width to the code'}
+            aria-label={isWide ? 'Narrow the code panel' : 'Fit the code panel to the code'}
+          >
+            {isWide ? '⤡' : '⤢'}
+          </button>
+        )}
+        <button className="start-x" onClick={onClose} title="Close this file (Esc)">
           ✕
         </button>
         <div className="dw" title={file.path}>
@@ -538,6 +509,135 @@ export function CodeDrawer({
           </button>
         )}
       </footer>
+    </section>
+  );
+}
+
+export function CodeDrawer({
+  idx,
+  info,
+  onClose,
+  onBlast,
+  onPath,
+}: {
+  idx: Index;
+  info: CodeInfo;
+  onClose: () => void;
+  onBlast?: (id: string) => void;
+  onPath?: (from: string, to: string) => void;
+}) {
+  const ct = useCodeTabs();
+  // the files on screen: the open tabs (one, or two side by side); with no tabs kept by the app, just the one we were given
+  const shown = ct.tabs.length ? ct.shown : [];
+  const twoColumns = shown.length > 1;
+  const closeOne = ct.tabs.length ? () => ct.closeTab(ct.active) : onClose;
+  // the panel's width: drag its left edge, or ⤢ for a wide one (remembered in this browser; double-click the edge to put it back)
+  const MIN_W = 360,
+    MAX_FRAC = 0.8;
+  /** The width that shows the longest line without scrolling sideways (never more than 80% of the window). */
+  const fit = () => {
+    const a = aside.current,
+      cap = Math.round(window.innerWidth * MAX_FRAC);
+    if (!a) return cap;
+    const chrome =
+      a.offsetWidth -
+      Math.min(...[...a.querySelectorAll<HTMLElement>('.code')].map((c) => c.clientWidth), a.offsetWidth); // what is not code: padding, the scrollbar
+    const need = Math.max(0, ...[...a.querySelectorAll<HTMLElement>('.code')].map((c) => c.scrollWidth)) + chrome + 12;
+    return need > a.offsetWidth + 4 ? Math.min(need, cap) : cap; // everything already fits: just give it more room
+  };
+  const [w, setW] = useState<number | undefined>(() => {
+    try {
+      const v = Number(localStorage.getItem('codemap.drawerW'));
+      return v >= MIN_W ? v : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  const aside = useRef<HTMLElement>(null);
+  const setWidth = (v: number | undefined) => {
+    const next = v === undefined ? undefined : Math.round(Math.min(Math.max(v, MIN_W), window.innerWidth * 0.85));
+    setW(next);
+    try {
+      next === undefined
+        ? localStorage.removeItem('codemap.drawerW')
+        : localStorage.setItem('codemap.drawerW', String(next));
+    } catch {
+      /* not remembered */
+    }
+  };
+  useEffect(() => {
+    // (side by side wants more room by default; the CSS that keeps other things clear of the panel reads this variable)
+    const root = document.documentElement.style;
+    const eff = w ?? (twoColumns ? Math.round(Math.min(900, window.innerWidth * 0.7)) : undefined);
+    if (eff) root.setProperty('--drawer-w', `${Math.min(eff, window.innerWidth * 0.85)}px`);
+    else root.removeProperty('--drawer-w');
+    return () => {
+      root.removeProperty('--drawer-w');
+    };
+  }, [w, twoColumns]);
+  const grip = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const x0 = e.clientX,
+      w0 = aside.current?.offsetWidth ?? 560,
+      el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const move = (m: PointerEvent) => setWidth(w0 + (x0 - m.clientX));
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  };
+  const isWide = !!w;
+
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !/^(INPUT|TEXTAREA)$/.test((e.target as HTMLElement)?.tagName)) closeOne();
+    };
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  }, [closeOne]);
+  const panes = shown.length ? shown.map((i) => ({ i, info: ct.tabs[i] })) : [{ i: 0, info }];
+  return (
+    <aside className={`drawer ${twoColumns ? 'split' : ''}`} aria-label="Code" ref={aside}>
+      <div
+        className="drawer-grip"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Drag to resize the code panel"
+        title="Drag to resize · double-click to reset"
+        tabIndex={0}
+        onPointerDown={grip}
+        onDoubleClick={() => setWidth(undefined)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+            e.preventDefault();
+            setWidth((aside.current?.offsetWidth ?? 560) + (e.key === 'ArrowLeft' ? 40 : -40));
+          }
+        }}
+      />
+      <TabStrip idx={idx} />
+      <div className="panes">
+        {panes.map((p, n) => (
+          <CodePane
+            key={keyOf(p.info)}
+            idx={idx}
+            info={p.info}
+            onClose={ct.tabs.length ? () => ct.closeTab(p.i) : onClose}
+            onBlast={onBlast}
+            onPath={onPath}
+            twoColumns={twoColumns}
+            focused={twoColumns && p.i === ct.active}
+            onFocus={() => ct.tabs.length && p.i !== ct.active && ct.activate(p.i)}
+            showWide={n === panes.length - 1}
+            isWide={isWide}
+            onWide={() => setWidth(isWide ? undefined : fit())}
+          />
+        ))}
+      </div>
     </aside>
   );
 }

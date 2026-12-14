@@ -330,7 +330,9 @@ function CodePane({
   showWide,
   isWide,
   onWide,
+  style,
 }: {
+  style?: React.CSSProperties;
   idx: Index;
   info: CodeInfo;
   onClose: () => void;
@@ -375,7 +377,11 @@ function CodePane({
   const openInEditor = def.data ? `vscode://file/${def.data.abs}:${start}` : undefined;
 
   return (
-    <section className={`pane ${twoColumns ? 'two' : ''} ${focused ? 'focus' : ''}`} onMouseDown={onFocus}>
+    <section
+      className={`pane ${twoColumns ? 'two' : ''} ${focused ? 'focus' : ''}`}
+      style={style}
+      onMouseDown={onFocus}
+    >
       <header>
         <div className="dt">
           <span className="dot" style={{ background: colorOf(file) }} />
@@ -601,6 +607,46 @@ export function CodeDrawer({
     return () => window.removeEventListener('keydown', h);
   }, [closeOne]);
   const panes = shown.length ? shown.map((i) => ({ i, info: ct.tabs[i] })) : [{ i: 0, info }];
+  // side by side: where the line between the two files is (the left file's share of the width; remembered in this browser)
+  const MIN_PANE = 240; // px each file keeps
+  const area = useRef<HTMLDivElement>(null);
+  const [share, setShare] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('codemap.splitShare'));
+      return v > 0.1 && v < 0.9 ? v : 0.5;
+    } catch {
+      return 0.5;
+    }
+  });
+  const setSplitShare = (v: number, remember = true) => {
+    const w = area.current?.offsetWidth || 0;
+    const lo = w ? Math.min(MIN_PANE / w, 0.5) : 0.2;
+    const next = Math.min(Math.max(v, lo), 1 - lo);
+    setShare(next);
+    if (remember)
+      try {
+        next === 0.5
+          ? localStorage.removeItem('codemap.splitShare')
+          : localStorage.setItem('codemap.splitShare', String(next));
+      } catch {
+        /* not remembered */
+      }
+  };
+  const splitGrip = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const el = e.currentTarget,
+      box = area.current!.getBoundingClientRect();
+    el.setPointerCapture(e.pointerId);
+    const move = (m: PointerEvent) => setSplitShare((m.clientX - box.left) / box.width);
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  };
   return (
     <aside className={`drawer ${twoColumns ? 'split' : ''}`} aria-label="Code" ref={aside}>
       <div
@@ -620,7 +666,7 @@ export function CodeDrawer({
         }}
       />
       <TabStrip idx={idx} />
-      <div className="panes">
+      <div className="panes" ref={area}>
         {panes.map((p, n) => (
           <CodePane
             key={keyOf(p.info)}
@@ -635,8 +681,31 @@ export function CodeDrawer({
             showWide={n === panes.length - 1}
             isWide={isWide}
             onWide={() => setWidth(isWide ? undefined : fit())}
+            style={twoColumns && n === 0 ? { flex: 'none', width: `${share * 100}%` } : undefined}
           />
         ))}
+        {twoColumns && (
+          <div
+            className="pane-grip"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Drag to change how the two files share the panel"
+            aria-valuemin={20}
+            aria-valuemax={80}
+            aria-valuenow={Math.round(share * 100)}
+            title="Drag to resize · double-click for equal halves"
+            tabIndex={0}
+            style={{ left: `calc(${share * 100}% - 5px)` }}
+            onPointerDown={splitGrip}
+            onDoubleClick={() => setSplitShare(0.5)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                e.preventDefault();
+                setSplitShare(share + (e.key === 'ArrowLeft' ? -0.04 : 0.04));
+              } else if (e.key === 'Home' || e.key === 'Enter') setSplitShare(0.5);
+            }}
+          />
+        )}
       </div>
     </aside>
   );

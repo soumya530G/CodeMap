@@ -1484,6 +1484,8 @@ function Inner({
     else onTree?.();
   };
   const flowAsk = page === 'error' ? errAsk : impact; // what the canvas shows: the Error page's trace, or the Impact page's question
+  const [bannerOff, setBannerOff] = useState(false); // the "if you change X: N things depend on it" box, closed with its ✕ until the next question
+  useEffect(() => setBannerOff(false), [impact, page]);
   const [testNote, setTestNote] = useState(false); // "test files are hidden": shown for 5 seconds each time an Impact answer opens
   useEffect(() => {
     if (page !== 'impact' || !impact || !idx.full || radar) {
@@ -1723,15 +1725,18 @@ function Inner({
       </PillContext.Provider>
       {page === 'impact' && impactLayout && impact && (
         <div className="impact-top">
-          <div className="impact-banner">
-            {impact.kind === 'blast' && (
-              <>
-                If you change <b>{impactLayout.nodes[0]?.label}</b>:<br />
-              </>
-            )}
-            <b>{impactLayout.headline}</b>
-            {impactLayout.detail && <small>{impactLayout.detail}</small>}
-          </div>
+          {!bannerOff && (
+            <div className="impact-banner">
+              <button className="impact-x" aria-label="Close" title="Close" onClick={() => setBannerOff(true)} />
+              {impact.kind === 'blast' && (
+                <>
+                  If you change <b>{impactLayout.nodes[0]?.label}</b>:<br />
+                </>
+              )}
+              <b>{impactLayout.headline}</b>
+              {impactLayout.detail && <small>{impactLayout.detail}</small>}
+            </div>
+          )}
           {testNote && (
             <div className="impact-note" role="status">
               <span>Test files are hidden by default. Enable in Filters to see them too.</span>

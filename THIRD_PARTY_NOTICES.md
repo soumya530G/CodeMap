@@ -110,12 +110,7 @@ The viewer additionally bundles @xyflow/react, d3-hierarchy and React (all MIT) 
 
 Some of the picture icons in the viewer come from [Flaticon](https://www.flaticon.com). Flaticon's free licence asks for credit to the creator and a link to Flaticon.
 
-| File (in `viewer/src/icons-img/`) | Used for | Creator | Source |
-| --- | --- | --- | --- |
-| `cow.png` | Logo and browser tab icon | TODO: creator name | TODO: link to the icon's Flaticon page |
-| `notes.png` | Notes button and panel | TODO: creator name | TODO: link to the icon's Flaticon page |
-| `bin.png` | Delete (in the Notes page list) | TODO: creator name | TODO: link to the icon's Flaticon page |
-| `ai.png`, `diff.png`, `git.png` | AI, Diff and Git buttons | TODO: creator name(s), or remove the row if these are not from Flaticon | TODO |
+Per-icon creator credits are listed in the project repository as they are confirmed.
 
 ## Nunito (font)
 

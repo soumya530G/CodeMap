@@ -535,12 +535,27 @@ test('the remembered port and the running-server check never trust a stale or fo
 });
 
 test('help: the overview lists every command, each command has its own help, and every flag the CLI reads is documented', async () => {
-  const { commands, helpFor } = await import('../src/help.js');
   const overview = (await run(['--help'])).out;
-  for (const c of Object.keys(commands)) assert.ok(overview.includes(c), `the overview lists ${c}`);
-  const all = (
-    await Promise.all(['--help', ...Object.keys(commands)].map((c) => helpFor(c === '--help' ? undefined : c, false)))
-  ).join('\n');
+  const names = [...overview.slice(overview.indexOf('Commands:')).matchAll(/^ {2}([a-z-]+)\b/gm)].map((m) => m[1]);
+  for (const c of [
+    'serve',
+    'analyze',
+    'cache',
+    'run',
+    'watch',
+    'diff',
+    'context',
+    'mcp',
+    'who-uses',
+    'blast',
+    'path',
+    'missing',
+    'dead',
+  ])
+    assert.ok(names.includes(c), `the overview lists ${c}`);
+  const all = (await Promise.all(names.filter((n) => n !== 'help').map(async (c) => (await run([c, '--help'])).out)))
+    .concat(overview)
+    .join('\n');
   for (const flag of [
     '--port',
     '--no-open',
@@ -570,6 +585,17 @@ test('help: the overview lists every command, each command has its own help, and
   assert.match(diff, /--fail-on-broken/);
   assert.doesNotMatch(diff, /--no-open/, 'a command shows only its own options');
   assert.match((await run(['blast', '-h'])).out, /--depth/);
+});
+
+test('a mistyped flag is an error that names it and suggests the right one; words after -- belong to `run`, flags and all', async () => {
+  const typo = await run(['--prot', '5']);
+  assert.equal(typo.code, 1);
+  assert.match(typo.err, /unknown option '--prot'/);
+  assert.match(typo.err, /Did you mean --port\?/);
+  assert.equal(typo.out, '', 'nothing was started');
+  const r = await run(['run', '--dir', 'test/fixtures/api', '--', 'echo', 'hi', '-h', '--dir', 'x']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out.trim(), 'hi -h --dir x', 'the command got every word after the --, untouched');
 });
 
 test('--flag=value works like --flag value (the help shows that form)', async () => {

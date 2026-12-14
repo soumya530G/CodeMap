@@ -14,7 +14,7 @@ CodeMap bundles or depends on the following packages (production dependencies, i
 | bytes@3.1.2 | MIT | https://github.com/visionmedia/bytes.js |
 | call-bind-apply-helpers@1.0.2 | MIT | https://github.com/ljharb/call-bind-apply-helpers |
 | call-bound@1.0.4 | MIT | https://github.com/ljharb/call-bound |
-| citty@0.2.2 | MIT | https://github.com/unjs/citty |
+| commander@15.1.0 | MIT | https://github.com/tj/commander.js |
 | content-disposition@2.0.1 | MIT | https://github.com/jshttp/content-disposition |
 | content-type@1.0.5 | MIT | https://github.com/jshttp/content-type |
 | content-type@2.1.0 | MIT | https://github.com/jshttp/content-type |

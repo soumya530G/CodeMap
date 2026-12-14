@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { Command, CommanderError, Option } from 'commander';
+import { VERSION } from './version.js';
 import { analyzeCached } from './analyzer/diskcache.js';
 import { lastPort, openBrowser, rememberPort, runningServer, serveWithFallback } from './launch.js';
 import { runMcp } from './mcp.js';
@@ -35,97 +37,39 @@ import {
 } from './shared/query.js';
 import type { GNode } from './analyzer/types.js';
 
-const USAGE = 'Run "codemap --help" to see the commands and options.'; // (the full help lives in help.ts)
+const USAGE = 'Run "codemap --help" to see the commands and options.';
 
-const VALUE_FLAGS = new Set([
-  '-o',
-  '--out',
-  '-p',
-  '--port',
-  '--ignore',
-  '--max-file-kb',
-  '--dir',
-  '--depth',
-  '--budget',
-  '--write',
-  '--check',
-  '--ref',
-  '--subdir',
-  '--max-size',
-  '--head',
-]);
-const rawArgs = process.argv.slice(2);
-// `codemap run [--dir D] -- <your command…>`: everything after "--" is the command, and is not ours to read (so "-h" or "--dir" in it stay its own)
-const cut = rawArgs[0] === 'run' ? rawArgs.indexOf('--') : -1;
-const args = cut >= 0 ? rawArgs.slice(0, cut) : rawArgs;
-const childCmd = cut >= 0 ? rawArgs.slice(cut + 1) : [];
+/** What Commander gives a command: its flags by their camelCase names (--max-file-kb → maxFileKb; --no-open → open: false). */
+type O = Record<string, any>;
 
-if (args.length === 1 && (args[0] === '--version' || args[0] === '-v')) {
-  const { VERSION } = await import('./version.js');
-  console.log(VERSION);
-  process.exit(0);
-}
-
-if (args.includes('-h') || args.includes('--help')) {
-  const { helpFor, commands } = await import('./help.js');
-  const word = args.find((a) => !a.startsWith('-') && Object.hasOwn(commands, a)); // `codemap diff --help` explains diff; anything else: the overview
-  console.log(await helpFor(word));
-  process.exit(0);
-}
-
-// split the command line into positionals and flags
-const positional: string[] = [];
-const values = new Map<string, string[]>();
-const switches = new Set<string>();
-for (let i = 0; i < args.length; i++) {
-  let a = args[i];
-  const eq = a.startsWith('--') ? a.indexOf('=') : -1; // --port=5000 means the same as --port 5000
-  if (eq > 0 && VALUE_FLAGS.has(a.slice(0, eq))) {
-    (values.get(a.slice(0, eq)) ?? values.set(a.slice(0, eq), []).get(a.slice(0, eq))!).push(a.slice(eq + 1));
-    continue;
-  }
-  if (VALUE_FLAGS.has(a)) {
-    const v = args[++i];
-    if (v === undefined) {
-      console.error(`error: ${a} needs a value\n\n${USAGE}`);
-      process.exit(1);
-    }
-    (values.get(a) ?? values.set(a, []).get(a)!).push(v);
-  } else if (a.startsWith('-')) switches.add(a);
-  else positional.push(a);
-}
-const one = (...names: string[]) => names.map((n) => values.get(n)?.at(-1)).find((v) => v !== undefined);
-
-const analyzeMode = positional[0] === 'analyze';
-const dir =
-  (analyzeMode || positional[0] === 'serve' || positional[0] === 'mcp' ? positional[1] : positional[0]) ?? '.';
-const opts = {
-  patterns: values.get('--ignore') ?? [],
-  respectGitignore: switches.has('--no-gitignore') ? false : undefined,
-  maxFileKB: one('--max-file-kb') ? Number(one('--max-file-kb')) : undefined,
-};
+/** The reading options shared by every command that reads a project. */
+const optsOf = (o: O) => ({
+  patterns: (o.ignore as string[] | undefined) ?? [],
+  respectGitignore: o.gitignore === false ? false : undefined,
+  maxFileKB: o.maxFileKb ? Number(o.maxFileKb) : undefined,
+});
 
 /** A folder as given, or a repository link downloaded (safely, see repo.ts) into the cache. */
-async function resolveDir(arg: string, fresh: boolean): Promise<string> {
+async function resolveDir(arg: string, fresh: boolean, o: O): Promise<string> {
   if (!looksLikeLink(arg)) return arg;
   const parsed = parseRepoLink(arg, { allowLocal: process.env.CODEMAP_ALLOW_LOCAL_REPOS === '1' });
   if ('error' in parsed) {
     console.error(`error: ${parsed.error}`);
     process.exit(1);
   }
-  if (parsed.pr && one('--ref')) {
+  if (parsed.pr && o.ref) {
     console.error('error: a pull request link already says which version to open, so --ref cannot be added to it.');
     process.exit(1);
   }
-  const ref = cleanRef(one('--ref')),
-    sub = cleanSubdir(one('--subdir'));
+  const ref = cleanRef(o.ref),
+    sub = cleanSubdir(o.subdir);
   if (typeof ref === 'object' || typeof sub === 'object') {
     console.error(`error: ${(typeof ref === 'object' ? ref : (sub as { error: string })).error}`);
     process.exit(1);
   }
-  const maxMB = one('--max-size') === undefined ? 500 : Number(one('--max-size'));
+  const maxMB = o.maxSize === undefined ? 500 : Number(o.maxSize);
   if (!Number.isFinite(maxMB) || maxMB < 1) {
-    console.error(`error: "${one('--max-size')}" is not a valid size in MB`);
+    console.error(`error: "${o.maxSize}" is not a valid size in MB`);
     process.exit(1);
   }
   const spec = { ...parsed, ref: ref ?? parsed.ref, subdir: sub ?? parsed.subdir };
@@ -137,9 +81,9 @@ async function resolveDir(arg: string, fresh: boolean): Promise<string> {
   try {
     const r = await fetchRepo(spec, {
       maxBytes: maxMB * 1024 * 1024,
-      maxFileKB: opts.maxFileKB,
+      maxFileKB: optsOf(o).maxFileKB,
       allowLocal: process.env.CODEMAP_ALLOW_LOCAL_REPOS === '1',
-      reuseMs: switches.has('--refresh') || fresh ? 0 : 10 * 60_000,
+      reuseMs: o.refresh || fresh ? 0 : 10 * 60_000,
       onProgress: (p) => {
         const line = `  ${p.message}`;
         if (line !== last && (!p.pct || p.pct % 20 === 0 || p.phase === 'extracting')) {
@@ -167,15 +111,64 @@ async function resolveDir(arg: string, fresh: boolean): Promise<string> {
     process.exit(1);
   }
 }
-// text from a repository can carry terminal escape codes in names: strip them from everything printed by the question commands
-const realLog = console.log;
-if (['who-uses', 'blast', 'path', 'dead', 'missing', 'context', 'diff'].includes(positional[0] ?? ''))
-  console.log = (...a: unknown[]) => realLog(...a.map((x) => (typeof x === 'string' ? stripControl(x) : x)));
 
-const QUESTIONS = new Set(['who-uses', 'blast', 'path', 'dead', 'missing']);
-if (positional[0] === 'run' || positional[0] === 'watch') {
-  const project = resolve(one('--dir') ?? '.');
-  if (looksLikeLink(project) || looksLikeLink(one('--dir') ?? '')) {
+// ───────────────────────────── the commands ─────────────────────────────
+
+async function cmdServe(dirArg: string | undefined, o: O): Promise<void> {
+  const dir = dirArg ?? '.';
+  const opts = optsOf(o);
+  const portArg = o.port as string | undefined;
+  const wanted = portArg === undefined ? 4173 : Number(portArg);
+  if (!Number.isInteger(wanted) || wanted < 0 || wanted > 65535) {
+    console.error(`error: "${portArg}" is not a valid port`);
+    process.exit(1);
+  }
+  try {
+    // an explicit port is respected exactly; the default quietly moves on if 4173 is busy
+    const shown = await resolveDir(dir, true, o); // a repo link is downloaded first
+    const plain = !opts.patterns.length && opts.respectGitignore === undefined && opts.maxFileKB === undefined;
+    const already = portArg === undefined && plain ? await runningServer(shown) : undefined; // this project is already being served: open that one
+    if (already) {
+      console.log(`CodeMap is already running for ${resolve(dir)} → ${already}`);
+      if (o.open !== false && !process.env.CODEMAP_NO_OPEN) openBrowser(already);
+      process.exit(0);
+    }
+    // an explicit port is respected exactly; otherwise: the port this project had last time (or 4173), and if that is busy, any free one
+    const { port } =
+      portArg === undefined
+        ? await serveWithFallback(shown, lastPort(shown) ?? wanted, opts, true, 1, true)
+        : await serveWithFallback(shown, wanted, opts, true, 1);
+    rememberPort(shown, port);
+    const url = `http://localhost:${port}`;
+    console.log(`CodeMap → ${url}   (reading ${resolve(dir)})\nPress Ctrl+C to stop.`);
+    if (o.open !== false && !process.env.CODEMAP_NO_OPEN) openBrowser(url);
+  } catch (e) {
+    console.error(`error: ${(e as Error).message}`);
+    process.exit(1);
+  }
+}
+
+async function cmdAnalyze(dirArg: string | undefined, o: O): Promise<void> {
+  const out = (o.out as string | undefined) ?? 'graph.json';
+  const t0 = Date.now();
+  const g = await analyzeCached(resolve(await resolveDir(dirArg ?? '.', false, o)), optsOf(o));
+  const ms = Date.now() - t0;
+  mkdirSync(dirname(resolve(out)), { recursive: true }); // -o some/new/folder/graph.json just works
+  writeFileSync(out, JSON.stringify(g, null, 1));
+  const c = (k: string) => g.nodes.filter((n) => n.kind === k).length;
+  console.log(
+    `${out}: ${c('dir')} dirs, ${c('file')} files, ${c('symbol')} symbols, ${c('external')} externals, ${g.edges.length} edges`,
+  );
+  const st = g.stats!;
+  console.log(
+    `  ${st.parsed} files parsed in ${(ms / 1000).toFixed(1)}s · skipped: ${st.skippedByGitignore} by .gitignore, ${st.skippedByPatterns} by ignore patterns, ${st.skippedTooBigOrMinified} too big/minified`,
+  );
+}
+
+/** `codemap run [--dir D] -- <your command…>` and `codemap watch <logfile> [--dir D]`. */
+async function cmdCatch(kind: 'run' | 'watch', words: string[], o: O): Promise<void> {
+  const project = resolve(o.dir ?? '.');
+  if (looksLikeLink(project) || looksLikeLink(o.dir ?? '')) {
     console.error(
       'error: this catches errors of YOUR program, so it needs a folder on your computer (never a repository opened by link: nothing from those is run).',
     );
@@ -186,20 +179,23 @@ if (positional[0] === 'run' || positional[0] === 'watch') {
     process.exit(1);
   }
   const { catchErrors, watchLog } = await import('./catch.js');
-  if (positional[0] === 'run') {
-    if (!childCmd.length) {
+  if (kind === 'run') {
+    // the command must come after "--": that way a word like -h or --dir in it stays its own (Commander leaves everything after "--" alone)
+    if (!words.length || !process.argv.includes('--')) {
       console.error('usage: codemap run [--dir D] -- <your command…>   (for example: codemap run -- pytest)');
       process.exit(1);
     }
-    process.exit(await catchErrors(project, childCmd));
+    process.exit(await catchErrors(project, words));
   }
-  if (!positional[1]) {
+  if (!words[0]) {
     console.error('usage: codemap watch <logfile> [--dir D]');
     process.exit(1);
   }
-  await watchLog(project, resolve(positional[1]));
-} else if (positional[0] === 'cache') {
-  const sub = positional[1] ?? 'list';
+  await watchLog(project, resolve(words[0]));
+}
+
+function cmdCache(action: string | undefined, key: string | undefined): never {
+  const sub = action ?? 'list';
   if (sub === 'list') {
     const all = listRepos();
     if (!all.length) console.log(`No downloaded repositories (${cacheRoot()}).`);
@@ -216,8 +212,8 @@ if (positional[0] === 'run' || positional[0] === 'watch') {
   } else if (sub === 'clear') {
     const n = clearRepos();
     console.log(`Removed ${n} downloaded ${n === 1 ? 'repository' : 'repositories'}.`);
-  } else if (sub === 'rm' && positional[2]) {
-    if (removeRepo(positional[2])) console.log('Removed.');
+  } else if (sub === 'rm' && key) {
+    if (removeRepo(key)) console.log('Removed.');
     else {
       console.error('No downloaded repository has that key (see: codemap cache list).');
       process.exit(1);
@@ -227,8 +223,11 @@ if (positional[0] === 'run' || positional[0] === 'watch') {
     process.exit(1);
   }
   process.exit(0);
-} else if (positional[0] === 'diff') {
-  const where = one('--dir') ?? '.';
+}
+
+async function cmdDiff(baseArg: string | undefined, o: O): Promise<never> {
+  const opts = optsOf(o);
+  const where = (o.dir as string | undefined) ?? '.';
   const asLink = looksLikeLink(where)
     ? parseRepoLink(where, { allowLocal: process.env.CODEMAP_ALLOW_LOCAL_REPOS === '1' })
     : undefined;
@@ -241,7 +240,7 @@ if (positional[0] === 'run' || positional[0] === 'watch') {
   try {
     let compared: Awaited<ReturnType<typeof compareProject>>;
     if (asLink) {
-      const dirOfPr = await resolveDir(where, true); // downloads the request's head and where it branched off (safely, see repo.ts)
+      const dirOfPr = await resolveDir(where, true, o); // downloads the request's head and where it branched off (safely, see repo.ts)
       const info = JSON.parse(process.env.CODEMAP_REPO_INFO ?? 'null');
       if (!info?.pr) throw new Error('Could not read the pull request.');
       compared = await compareCommits({
@@ -258,44 +257,45 @@ if (positional[0] === 'run' || positional[0] === 'watch') {
     } else
       compared = await compareProject({
         project: where,
-        base: positional[1],
-        head: one('--head'),
+        base: baseArg,
+        head: o.head,
         analysis: opts,
         onProgress: (m) => console.error(`  ${m}`),
       });
     const { result, meta } = compared;
     const m = { base: meta.baseRef, head: meta.head };
-    if (switches.has('--json'))
+    if (o.json)
       console.log(
         JSON.stringify({ base: meta.baseRef, baseCommit: meta.baseCommit, head: meta.head, ...result }, null, 2),
       );
-    else console.log(switches.has('--markdown') ? renderMarkdown(result, m) : renderText(result, m));
-    process.exit(switches.has('--fail-on-broken') && result.broken.introduced.length ? 3 : 0);
+    else console.log(o.markdown ? renderMarkdown(result, m) : renderText(result, m));
+    process.exit(o.failOnBroken && result.broken.introduced.length ? 3 : 0);
   } catch (e) {
     console.error(`error: ${(e as Error).message}`);
     process.exit(e instanceof NotARepoError ? 2 : 1);
   }
-} else if (positional[0] === 'mcp') {
-  await runMcp(await resolveDir(one('--dir') ?? dir, false), opts); // (stays running: the AI assistant talks to it over stdin/stdout)
-} else if (positional[0] === 'context') {
-  const budget = one('--budget') === undefined ? 1500 : Number(one('--budget'));
+}
+
+async function cmdContext(dirArg: string | undefined, o: O): Promise<never> {
+  const opts = optsOf(o);
+  const budget = o.budget === undefined ? 1500 : Number(o.budget);
   if (!Number.isInteger(budget) || budget < 150 || budget > 50_000) {
-    console.error(`error: "${one('--budget')}" is not a valid budget (a whole number of tokens, 150 to 50000)`);
+    console.error(`error: "${o.budget}" is not a valid budget (a whole number of tokens, 150 to 50000)`);
     process.exit(1);
   }
-  const root = resolve(await resolveDir(one('--dir') ?? positional[1] ?? '.', false));
+  const root = resolve(await resolveDir(o.dir ?? dirArg ?? '.', false, o));
   const g = await analyzeCached(root, opts);
   const ctx = buildContext(g, budget);
-  const target = one('--write') ?? one('--check');
+  const target = (o.write as string | undefined) ?? (o.check as string | undefined);
   if (!target) {
     console.log(ctx.text.trimEnd());
     process.exit(0);
   }
   const file = resolve(root, target);
   const existing = existsSync(file) ? readFileSync(file, 'utf8') : undefined;
-  if (one('--check')) {
+  if (o.check) {
     const cur = existing === undefined ? undefined : currentBlock(existing);
-    if (cur !== undefined && isCurrent(g, cur, one('--budget') === undefined ? undefined : budget)) {
+    if (cur !== undefined && isCurrent(g, cur, o.budget === undefined ? undefined : budget)) {
       console.log(`${target}: the project map is up to date.`);
       process.exit(0);
     }
@@ -313,59 +313,193 @@ if (positional[0] === 'run' || positional[0] === 'watch') {
     );
   }
   process.exit(0);
-} else if (QUESTIONS.has(positional[0] ?? '')) {
-  await runQuestion(positional[0], positional.slice(1));
-} else if (analyzeMode) {
-  const out = one('-o', '--out') ?? 'graph.json';
-  const t0 = Date.now();
-  const g = await analyzeCached(resolve(await resolveDir(dir, false)), opts);
-  const ms = Date.now() - t0;
-  mkdirSync(dirname(resolve(out)), { recursive: true }); // -o some/new/folder/graph.json just works
-  writeFileSync(out, JSON.stringify(g, null, 1));
-  const c = (k: string) => g.nodes.filter((n) => n.kind === k).length;
-  console.log(
-    `${out}: ${c('dir')} dirs, ${c('file')} files, ${c('symbol')} symbols, ${c('external')} externals, ${g.edges.length} edges`,
-  );
-  const st = g.stats!;
-  console.log(
-    `  ${st.parsed} files parsed in ${(ms / 1000).toFixed(1)}s · skipped: ${st.skippedByGitignore} by .gitignore, ${st.skippedByPatterns} by ignore patterns, ${st.skippedTooBigOrMinified} too big/minified`,
-  );
-} else {
-  const portArg = one('-p', '--port');
-  const wanted = portArg === undefined ? 4173 : Number(portArg);
-  if (!Number.isInteger(wanted) || wanted < 0 || wanted > 65535) {
-    console.error(`error: "${portArg}" is not a valid port`);
+}
+
+// ───────────────────────────── the command line ─────────────────────────────
+// One place says what the commands and their flags are; Commander reads the line, checks it, and draws every help screen from this.
+
+const collect = (v: string, all: string[] = []) => [...all, v]; // lets --ignore be given more than once
+
+const EXAMPLES = `Examples:
+  codemap                                 open this folder
+  codemap ~/dev/app -p 5000               open another folder on port 5000
+  codemap https://github.com/org/repo     open a repository by link (downloaded with plain git; nothing from it is run)
+  codemap blast "GET /users" --json       what breaks if this endpoint changes
+  codemap diff main --markdown            a pull-request comment about a change
+  codemap run [--dir D] -- pytest         run your tests; a caught error trace opens in the page
+  codemap --version                       which release is installed
+
+Add --help to any command for its own options. <thing> is a symbol name, a file path or name, path#name, or an endpoint like "GET /users".
+Settings can also live in <dir>/codemap.config.json.`;
+
+const program = new Command('codemap')
+  .description(
+    'Explore how a codebase fits together, in your browser. Everything is read from the code itself: no AI, nothing leaves your computer.',
+  )
+  .usage('[OPTIONS] [DIR]')
+  .version(VERSION, '-v, --version', 'print the installed version and exit')
+  .helpOption('-h, --help', 'show this help')
+  .exitOverride() // errors come back to us (below) instead of ending the program inside Commander
+  .configureOutput({
+    outputError: (text, write) => {
+      if (!/argument missing/.test(text)) write(text); // that one gets our own wording
+    },
+  })
+  .allowExcessArguments();
+
+const dirOption = (c: Command) =>
+  c.option('--dir <folder|link>', 'another project: a folder or a repository link (default: this folder)');
+const scanOptions = (c: Command) =>
+  c
+    .option('--ignore <pattern>', 'extra .gitignore-style pattern to skip (repeatable)', collect)
+    .option('--no-gitignore', "don't read .gitignore files")
+    .option('--max-file-kb <n>', 'skip files bigger than this (default 1000)');
+/** The flags for opening a repository link. Shown on the commands that take one; accepted (but not listed) on the rest, as before. */
+const repoOptions = (c: Command, listed: boolean) => {
+  const add = (o: Option) => c.addOption(listed ? o : o.hideHelp());
+  add(new Option('--ref <branch|tag|commit>', 'for a repo link: which version to open (default: the default branch)'));
+  add(new Option('--subdir <folder>', 'for a repo link: open just this folder of the repository'));
+  add(new Option('--max-size <MB>', 'for a repo link: stop if the download is bigger than this (default 500)'));
+  add(new Option('--refresh', 'for a repo link: fetch again even if it was fetched a few minutes ago'));
+  return c;
+};
+/** A command of ours: extra words are tolerated (as always), an unknown flag is an error with a "did you mean" hint. */
+const command = (name: string, description: string, opts?: { isDefault: boolean }) =>
+  program.command(name, opts).description(description).allowExcessArguments();
+
+const serveCommand = command('serve', 'open the visualizer in your browser (also just: codemap [dir])', {
+  isDefault: true,
+});
+serveCommand
+  .argument('[dir]', 'folder or repository link (default: this folder)')
+  .option(
+    '-p, --port <n>',
+    'port to listen on (default: the one this project had last time, else 4173; if busy, any free port)',
+  )
+  .option('--no-open', "don't open the browser automatically");
+repoOptions(serveCommand, true);
+scanOptions(serveCommand);
+serveCommand.action((dir: string | undefined, o: O) => cmdServe(dir, o));
+
+const analyzeCommand = command('analyze [dir]', 'just write the graph as JSON, no UI').option(
+  '-o, --out <file>',
+  'where to write it (default: graph.json)',
+);
+repoOptions(analyzeCommand, true);
+scanOptions(analyzeCommand);
+analyzeCommand.action((dir: string | undefined, o: O) => cmdAnalyze(dir, o));
+
+command('cache [action] [key]', 'see or empty the downloaded repositories: list, clear, rm <key>').action(
+  (action: string | undefined, key: string | undefined) => cmdCache(action, key),
+);
+
+dirOption(
+  command(
+    'run [command...]',
+    'run your own command (pytest, npm test...) as usual; an error trace it prints opens the "trace this error" page by itself',
+  ),
+).action((words: string[], o: O) => cmdCatch('run', words, o));
+
+dirOption(
+  command('watch [logfile]', 'the same for a log file something else writes to (new error traces in it are caught)'),
+).action((logfile: string | undefined, o: O) => cmdCatch('watch', logfile ? [logfile] : [], o));
+
+const diffCommand = command(
+  'diff [base]',
+  'what a change did to the structure: files, functions, endpoints, dependencies, what it broke',
+)
+  .option('--head <rev>', 'compare two committed versions instead of your working folder')
+  .option('--markdown', 'a pull-request comment')
+  .option('--fail-on-broken', 'exit 3 if the change broke something')
+  .option('--json', 'machine-readable output, for scripts and AI agents');
+dirOption(diffCommand);
+scanOptions(diffCommand);
+repoOptions(diffCommand, false);
+diffCommand.action((base: string | undefined, o: O) => cmdDiff(base, o));
+
+const contextCommand = command('context [dir]', 'a compact map of the project for AI assistants')
+  .option('--budget <tokens>', 'size of the map (default 1500)')
+  .option(
+    '--write <file>',
+    'put the map into FILE (e.g. AGENTS.md, CLAUDE.md) between CodeMap markers; the rest of the file is never touched',
+  )
+  .option('--check <file>', 'exit 3 if the map in FILE is out of date (for CI)');
+dirOption(contextCommand);
+scanOptions(contextCommand);
+repoOptions(contextCommand, false);
+contextCommand.action((dir: string | undefined, o: O) => cmdContext(dir, o));
+
+const mcpCommand = command(
+  'mcp [dir]',
+  'run CodeMap as an MCP server (stdio) for Claude Code, Cursor, VS Code... (read-only, local)',
+);
+dirOption(mcpCommand);
+scanOptions(mcpCommand);
+repoOptions(mcpCommand, false);
+mcpCommand.action(async (dir: string | undefined, o: O) => {
+  await runMcp(await resolveDir(o.dir ?? dir ?? '.', false, o), optsOf(o)); // (stays running: the AI assistant talks to it over stdin/stdout)
+});
+
+/** The five questions about a project. */
+const question = (name: string, description: string) =>
+  command(name, description).option('--json', 'machine-readable output, for scripts and AI agents');
+const THING = 'a symbol name, a file path or name, path#name, or an endpoint like "GET /users"';
+const questions: Command[] = [
+  question('who-uses', 'who references it (functions, files), with lines').argument('[thing]', THING),
+  question('blast', 'if you change it, what breaks: callers of callers, files, endpoints')
+    .argument('[thing]', THING)
+    .option('--depth <n>', 'how far to follow callers (default 10)'),
+  question('path', 'how a reaches b (shortest chain of calls / imports)')
+    .argument('[from]', 'the starting thing')
+    .argument('[to]', 'the thing it should reach'),
+  question(
+    'missing',
+    'things used but not there: imports of names or files that do not exist, calls to methods the class does not have',
+  ),
+  question('dead', 'what nothing seems to use: files, functions/classes, endpoints'),
+];
+for (const c of questions) {
+  dirOption(c);
+  scanOptions(c);
+  repoOptions(c, false);
+  c.action((...a: unknown[]) => {
+    const cmd = a.at(-1) as Command;
+    return runQuestion(cmd.name(), cmd.args, a.at(-2) as O);
+  });
+}
+
+// text from a repository can carry terminal escape codes in names: strip them from everything printed by the question commands
+const realLog = console.log;
+program.hook('preAction', (_p, running) => {
+  if (['who-uses', 'blast', 'path', 'dead', 'missing', 'context', 'diff'].includes(running.name()))
+    console.log = (...a: unknown[]) => realLog(...a.map((x) => (typeof x === 'string' ? stripControl(x) : x)));
+});
+
+// the overview also lists what plain `codemap [DIR]` accepts (it is `codemap serve`), then the examples
+program.addHelpText('after', () => {
+  const own = serveCommand.helpInformation();
+  const options = own.slice(own.indexOf('Options:') + 'Options:'.length).replace(/^\n/, '');
+  return `\nOptions for opening a project (the default command, the same as \`codemap serve\`):\n${options}\n${EXAMPLES}\n`;
+});
+
+try {
+  await program.parseAsync(process.argv);
+} catch (e) {
+  if (!(e instanceof CommanderError)) throw e;
+  if (e.code === 'commander.optionMissingArgument') {
+    const flags = [...e.message.matchAll(/(--?[a-zA-Z][\w-]*)/g)].map((m) => m[1]); // the option's names, e.g. -p and --port
+    const flag =
+      [...process.argv].reverse().find((a) => flags.includes(a.split('=')[0])) ?? flags.at(-1) ?? 'that option'; // as the user typed it
+    console.error(`error: ${flag} needs a value\n\n${USAGE}`);
     process.exit(1);
   }
-  try {
-    // an explicit port is respected exactly; the default quietly moves on if 4173 is busy
-    const shown = await resolveDir(dir, true); // a repo link is downloaded first
-    const plain = !opts.patterns.length && opts.respectGitignore === undefined && opts.maxFileKB === undefined;
-    const already = portArg === undefined && plain ? await runningServer(shown) : undefined; // this project is already being served: open that one
-    if (already) {
-      console.log(`CodeMap is already running for ${resolve(dir)} → ${already}`);
-      if (!switches.has('--no-open') && !process.env.CODEMAP_NO_OPEN) openBrowser(already);
-      process.exit(0);
-    }
-    // an explicit port is respected exactly; otherwise: the port this project had last time (or 4173), and if that is busy, any free one
-    const { port } =
-      portArg === undefined
-        ? await serveWithFallback(shown, lastPort(shown) ?? wanted, opts, true, 1, true)
-        : await serveWithFallback(shown, wanted, opts, true, 1);
-    rememberPort(shown, port);
-    const url = `http://localhost:${port}`;
-    console.log(`CodeMap → ${url}   (reading ${resolve(dir)})\nPress Ctrl+C to stop.`);
-    if (!switches.has('--no-open') && !process.env.CODEMAP_NO_OPEN) openBrowser(url);
-  } catch (e) {
-    console.error(`error: ${(e as Error).message}`);
-    process.exit(1);
-  }
+  process.exit(e.exitCode); // --help and --version end here with 0; a usage mistake with 1
 }
 
 // ───────────────────────────── questions ─────────────────────────────
 
-async function runQuestion(cmd: string, things: string[]): Promise<never> {
-  const json = switches.has('--json');
+async function runQuestion(cmd: string, things: string[], o: O): Promise<never> {
+  const json = !!o.json;
   const need = cmd === 'path' ? 2 : cmd === 'dead' || cmd === 'missing' ? 0 : 1;
   if (things.length !== need) {
     console.error(
@@ -373,14 +507,14 @@ async function runQuestion(cmd: string, things: string[]): Promise<never> {
     );
     process.exit(1);
   }
-  const depthArg = one('--depth');
+  const depthArg = o.depth as string | undefined;
   const depth = depthArg === undefined ? 10 : Number(depthArg);
   if (!Number.isInteger(depth) || depth < 1) {
     console.error(`error: "${depthArg}" is not a valid depth`);
     process.exit(1);
   }
 
-  const g = await analyzeCached(resolve(await resolveDir(one('--dir') ?? '.', false)), opts);
+  const g = await analyzeCached(resolve(await resolveDir(o.dir ?? '.', false, o)), optsOf(o));
   const ix = buildIndex(g);
   const pick = (text: string): GNode => {
     const m = find(ix, text);

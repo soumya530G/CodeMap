@@ -35,6 +35,19 @@ codemap            # reads the current folder and opens it in your browser
 
 Install once, not per project: nothing is installed into, or written to, your projects. `codemap` picks a free port, opens the page and keeps running until you press `Ctrl+C`. Without linking, `npm run serve -- /path/to/your/project` works from inside the CodeMap folder (run `npm run build` first if you changed anything).
 
+## Updating
+
+CodeMap has no built-in updater (an npm package cannot update itself), so you update it the way you installed it.
+
+| How you installed it                            | Update with                                                                                        |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `npm install -g codemap-ui`                     | `npm install -g codemap-ui@latest`                                                                 |
+| `npx codemap-ui`                                | `npx codemap-ui@latest` (plain `npx codemap-ui` can reuse an older copy it kept)                   |
+| [mise](https://mise.jdx.dev) (`npm:codemap-ui`) | `mise upgrade --bump npm:codemap-ui` (`--bump` also moves the version written in your `mise.toml`) |
+| From source (a clone of the repo)               | `git pull`, then `npm install` and `npm run build`                                                 |
+
+To see what you have: `codemap --version` (from the release after 0.2.0), or `npm ls -g codemap-ui`. The newest release is `npm view codemap-ui version`.
+
 ## Good to know
 
 - **Several projects at once** (say, two VS Code windows): run `codemap` in each folder. Each gets its own port and browser tab, and ports never clash: it tries the port the project used last time (else 4173), then asks your operating system for any free one.

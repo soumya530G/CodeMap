@@ -3567,9 +3567,10 @@ nav button.tab-changes.on {
 main:has(.drawer) .dock {
   right: calc(var(--drawer-w, min(560px, 48%)) + 18px);
 }
-/* panels stop above the icons, so the icons never have to move */
+/* panels stop above the icons, so the icons never have to move: the stack is 4 buttons (4 x 46 + 3 x 10 gaps) standing 74px up,
+   so its top is 288px from the bottom; the card ends 12px above that. Change it together with the buttons. */
 main:has(.dock) .start {
-  max-height: calc(100% - 18px - 250px);
+  max-height: calc(100% - 18px - 300px);
 }
 
 /* rows inside a panel: tighter, and the hover is a flat band inside the panel (no separate rounded box that slides out past its edge);

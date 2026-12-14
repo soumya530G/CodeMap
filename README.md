@@ -1,4 +1,4 @@
-# 🐮 Welcome to CodeMap!
+# <img src="viewer/src/icons-img/cow.png" alt="" width="44" align="absmiddle" /> Welcome to CodeMap!
 
 **Tired of reading code like a stack of Russian dolls?** Open a file, find it imports three more, open those, lose your place. CodeMap draws the whole thing for you instead: your folders, who uses what, and which files call which API endpoints, right in your browser.
 
@@ -31,13 +31,18 @@ Like it? `npm install -g codemap-ui`, then just run `codemap` in any project. Ne
 - **🌐 API.** Client files, endpoints and the server code that handles them, side by side. Calls with no matching route are flagged.
 - **💥 Impact.** "What breaks if I change this?" as a chain, step by step, ending at the endpoints.
 - **🧯 Error.** Paste a stack trace and see the steps that are in _your_ code, with the failing one in red.
-- **Plus:** search (`/`), filters, a code drawer, PNG export, light and dark mode.
+- **📝 Notes.** Pages of Markdown beside whatever you are looking at, with links to your files. Download them, or save them inside the project.
+- **Plus:** search (`/`), filters, a code panel (several files as tabs, or two side by side), PNG export, light and dark mode.
 
 ![Relations: following a call from file to file](docs/screenshots/relations.png)
 
 ![The API view](docs/screenshots/api.png)
 
-![The code drawer](docs/screenshots/code-drawer.png)
+![The code panel](docs/screenshots/code-drawer.png)
+
+![Two files side by side in the code panel](docs/screenshots/side-by-side.png)
+
+![Notes beside the map](docs/screenshots/notes.png)
 
 Solid arrows are sure matches; dashed ones are marked **best guess**. CodeMap reads code but never runs it, so it labels what it had to infer rather than hide it.
 

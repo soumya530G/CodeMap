@@ -4,6 +4,8 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+- The Welcome card no longer sits on top of the round buttons in the bottom-right corner.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

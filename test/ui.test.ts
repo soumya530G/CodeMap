@@ -4635,3 +4635,37 @@ test(
     await b.waitFor(`!document.querySelector('.drawer')`);
   },
 );
+
+test(
+  'The Welcome card stops above the round buttons (Notes, AI, Diff, Git) instead of sitting on them',
+  { skip },
+  async () => {
+    await fresh(`${calls}/`, `document.querySelector('.start')`);
+    const gap = async () =>
+      b.eval<number>(`(() => {
+      const card = document.querySelector('.start').getBoundingClientRect();
+      const top = Math.min(...[...document.querySelectorAll('.dock button')].map((x) => x.getBoundingClientRect().top));
+      return top - card.bottom; // positive: clear of the buttons
+    })()`);
+    assert.equal(await b.eval(`document.querySelectorAll('.dock button').length >= 4`), true, 'the buttons are there');
+    assert.equal((await gap()) >= 0, true, 'a normal window');
+    // a short window: the card gets shorter (and scrolls inside) rather than reaching the buttons
+    await b.send('Emulation.setDeviceMetricsOverride', {
+      width: 1500,
+      height: 700,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    try {
+      await sleep(300);
+      assert.equal((await gap()) >= 0, true, 'a short window');
+    } finally {
+      await b.send('Emulation.setDeviceMetricsOverride', {
+        width: 1500,
+        height: 950,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+    }
+  },
+);

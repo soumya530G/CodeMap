@@ -54,7 +54,7 @@ Python, Go, JavaScript / TypeScript (and TSX), HTML and CSS. Anything else still
 
 |                                    |                                                                                                                     |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| 📦 **[Install](docs/install.md)**  | npx, npm, from source, ports, caching, and "command not found" fixes                                                |
+| 📦 **[Install](docs/install.md)**  | npx, npm, from source, ports, caching, Windows tips, and "command not found" fixes                                  |
 | 🧭 **[Usage](docs/usage.md)**      | every view, keyboard shortcuts, the terminal commands, diffs, repositories and PRs, privacy, limitations, internals |
 | 🤖 **[AI assistants](docs/AI.md)** | the `AGENTS.md` project map and the MCP server                                                                      |
 

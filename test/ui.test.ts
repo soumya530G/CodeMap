@@ -4669,3 +4669,150 @@ test(
     }
   },
 );
+
+test(
+  'Impact: the answer box sits in the top-right corner, clear of the buttons, the trail, Notes and the code panel, and has a ✕',
+  { skip },
+  async () => {
+    await fresh(`${dead}/`, `document.querySelector('.tnode')`);
+    await b.type('.search input', 'blast used.py');
+    await b.waitFor(`document.querySelector('.results .hit.ask')`);
+    await b.key('Enter');
+    await b.waitFor(`document.querySelector('.impact-banner') && document.querySelector('.inode.k-target')`);
+    const box = (sel: string) =>
+      b.eval<{ l: number; r: number; t: number; b: number } | null>(
+        `(() => { const e = document.querySelector('${sel}'); if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; })()`,
+      );
+    const W = 1500;
+    let ban = (await box('.impact-banner'))!;
+    assert.equal(ban.r <= W - 10 && ban.l > W / 2, true, 'in the right half, inside the window');
+    // under the whole row of buttons and the trail: nothing of the row is covered
+    const rowBottom = await b.eval<number>(
+      `Math.max(...[...document.querySelectorAll('.trail, .trail *, .pageswitch, .tools button')].map(e => e.getBoundingClientRect().bottom).filter(v => v < 120))`,
+    );
+    assert.equal(ban.t >= rowBottom, true, `below the buttons and the trail (${ban.t} vs ${rowBottom})`);
+    // Notes open: the box moves left of the panel
+    await b.click('.dock button.tab-notes');
+    await b.waitFor(`document.querySelector('.notes-panel')`);
+    await sleep(400);
+    const notes = (await box('.notes-panel'))!;
+    ban = (await box('.impact-banner'))!;
+    assert.equal(ban.r <= notes.l, true, `clear of Notes (${ban.r} vs ${notes.l})`);
+    await b.click('.dock button.tab-notes');
+    // the code panel open: the same
+    await b.click('.inode button, .inode .codebtn-head');
+    await b.waitFor(`document.querySelector('.drawer')`);
+    await sleep(400);
+    const drawer = (await box('.drawer'))!;
+    ban = (await box('.impact-banner'))!;
+    assert.equal(ban.r <= drawer.l, true, `clear of the code panel (${ban.r} vs ${drawer.l})`);
+    await b.eval(`document.querySelector('.drawer .start-x')?.click()`);
+    // ✕ closes the box; asking again brings it back; the box's text is just the sentence
+    assert.doesNotMatch(await b.eval<string>(`document.querySelector('.impact-banner').innerText`), /✕/);
+    await b.click('.impact-banner .impact-x');
+    await b.waitFor(`!document.querySelector('.impact-banner')`);
+    await b.type('.search input', 'blast main.py');
+    await b.waitFor(`document.querySelector('.results .hit.ask')`);
+    await b.key('Enter');
+    await b.waitFor(`document.querySelector('.impact-banner')`);
+  },
+);
+
+test(
+  '🗂 side by side: drag the line between the two files, it keeps room for both, double-click resets, and it is remembered',
+  { skip },
+  async () => {
+    await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+    const add = async (q: string) => {
+      await b.click('.drawer .cplus');
+      await b.waitFor(`document.querySelector('.cpick input')`);
+      await b.type('.cpick input', q);
+      await b.waitFor(`document.querySelector('.cpick .phit')`);
+      await b.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Enter',
+        code: 'Enter',
+        windowsVirtualKeyCode: 13,
+      });
+    };
+    const widths = () =>
+      b.eval<{ a: number; b: number; share: number }>(`(() => {
+        const p = [...document.querySelectorAll('.drawer .pane')].map(x => x.getBoundingClientRect().width);
+        return { a: p[0], b: p[1], share: Number(document.querySelector('.pane-grip').getAttribute('aria-valuenow')) };
+      })()`);
+    const gripPoint = () =>
+      b.eval<{ x: number; y: number }>(
+        `(() => { const r = document.querySelector('.pane-grip').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 200 }; })()`,
+      );
+    const drag = async (dx: number) => {
+      const p = await gripPoint();
+      const m = (type: string, x: number) =>
+        b.send('Input.dispatchMouseEvent', {
+          type,
+          x,
+          y: p.y,
+          button: 'left',
+          buttons: type === 'mouseReleased' ? 0 : 1,
+          clickCount: 1,
+        });
+      await m('mouseMoved', p.x);
+      await m('mousePressed', p.x);
+      for (let i = 1; i <= 8; i++) await m('mouseMoved', p.x + (dx * i) / 8);
+      await m('mouseReleased', p.x + dx);
+      await sleep(150);
+    };
+    const pressKey = (key: string, code: number) =>
+      b.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: code });
+    await b.click('.card .codebtn-head');
+    await b.waitFor(`document.querySelector('.drawer .ln')`);
+    // one file: no line to drag
+    assert.equal(await b.eval(`!!document.querySelector('.pane-grip')`), false, 'nothing to drag with one file');
+    await add('c.py');
+    await b.waitFor(`document.querySelectorAll('.drawer .ctab').length === 2`);
+    await b.click('.csplit');
+    await b.waitFor(`document.querySelectorAll('.drawer .pane').length === 2 && document.querySelector('.pane-grip')`);
+    // equal halves to begin with
+    let w = await widths();
+    assert.equal(Math.abs(w.a - w.b) <= 4, true, `equal to begin with (${w.a} / ${w.b})`);
+    assert.equal(w.share, 50);
+    // drag it right: the left file grows by about as much as the right one shrinks
+    await drag(120);
+    let w2 = await widths();
+    assert.equal(w2.a - w.a > 90 && w.b - w2.b > 90, true, `moved right (${w.a}->${w2.a}, ${w.b}->${w2.b})`);
+    assert.equal(w2.share > 50, true);
+    // far past either end: each file keeps its room
+    await drag(2000);
+    w2 = await widths();
+    assert.equal(w2.b >= 230, true, `the right file keeps room (${w2.b})`);
+    await drag(-4000);
+    w2 = await widths();
+    assert.equal(w2.a >= 230, true, `the left file keeps room (${w2.a})`);
+    // the keyboard: arrows move it, Home puts it back to halves
+    await b.eval(`document.querySelector('.pane-grip').focus()`);
+    const before = (await widths()).share;
+    await pressKey('ArrowRight', 39);
+    assert.equal((await widths()).share > before, true, 'ArrowRight moves it right');
+    await pressKey('Home', 36);
+    assert.equal((await widths()).share, 50, 'Home: halves');
+    // remembered: dragged, then after a reload and opening two files again it is where it was
+    await drag(-100);
+    const kept = (await widths()).share;
+    assert.equal(kept < 50, true);
+    assert.equal(await b.eval(`localStorage.getItem('codemap.splitShare') !== null`), true, 'saved in this browser');
+    await b.goto(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+    await b.click('.card .codebtn-head');
+    await b.waitFor(`document.querySelector('.drawer .ln')`);
+    await add('c.py');
+    await b.waitFor(`document.querySelectorAll('.drawer .pane').length === 2 && document.querySelector('.pane-grip')`);
+    assert.equal((await widths()).share, kept, 'back where it was after a reload');
+    // double-click: equal halves again, and nothing is kept any more
+    const p = await gripPoint();
+    await b.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button: 'left', clickCount: 2 });
+    await b.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'left', clickCount: 2 });
+    await sleep(200);
+    w = await widths();
+    assert.equal(w.share, 50, 'double-click resets');
+    assert.equal(Math.abs(w.a - w.b) <= 4, true);
+    assert.equal(await b.eval(`localStorage.getItem('codemap.splitShare')`), null, 'the reset is remembered too');
+  },
+);

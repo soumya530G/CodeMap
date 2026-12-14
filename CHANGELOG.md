@@ -4,9 +4,7 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
-- The Welcome card no longer sits on top of the round buttons in the bottom-right corner.
-
-## [0.2.0] - 2026-12-11
+## [0.2.0] - 2026-12-14
 
 ### Added
 
@@ -17,7 +15,7 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
   - Drag the header (or press ⇄) to move the panel to the other side of the code panel; resize it by its edge.
   - **Export:** download one page or all pages as Markdown, or save them into the project's `.codemap/notes/` folder. The first save adds a `.gitignore` there so the notes stay out of git. Not offered for repositories opened by link.
 - **Several files in the code panel.** Open up to 3 files as tabs (2 while Notes is open) and add one with ＋ (search by name). 🗺 shows the active file on the map.
-- **Side by side.** A switch in the tab strip shows the active file and one other in two columns. Off by default, remembered per project, needs a window at least 1100 px wide.
+- **Side by side.** A switch in the tab strip shows the active file and one other in two columns. Off by default, remembered per project, needs a window at least 1100 px wide. Drag the line between the two files to resize them (each keeps room); double-click it for equal halves.
 - **Sync feedback.** The Sync button spins, then a small bubble says "Already up to date" or how many files are new, edited and removed.
 - Removed files show as faded ghosts in the Tree when Diff colouring is on; Clear all on the Map clears everything.
 - `$BROWSER` is respected when CodeMap opens your browser (first entry of the list, `%s` for the link, no shell; falls back to the system opener).
@@ -29,6 +27,8 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 - The code panel only opens when you open it. Changing tab or reloading closes it (🗺 keeps it open). The Side by side switch is the only part remembered.
 - A click anywhere else now closes the search results, the ＋ file picker, and the Notes Pages list and Export menu.
 - Image and font files are served with their real content types instead of a generic one.
+- Impact: the "if you change X" box and the test-files note now sit in the top-right corner, below the buttons and the trail, instead of in the middle where they could cover the trail. The box has a ✕ too, and both move aside for Notes and the code panel.
+- The Welcome card no longer sits on top of the round buttons in the bottom-right corner.
 - The `.codemap` folder is ignored when scanning a project.
 
 ## [0.1.0] - 2026-12-04

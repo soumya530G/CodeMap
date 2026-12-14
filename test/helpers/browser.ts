@@ -22,7 +22,21 @@ export class Browser {
   private proc!: ChildProcess;
   private profile = '';
 
+  /** Start Chromium and connect. On busy CI machines the first start sometimes never answers, so try a few times, each with a fresh port and profile. */
   static async launch(bin: string): Promise<Browser> {
+    let last: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        return await Browser.start(bin);
+      } catch (e) {
+        last = e;
+        console.error(`Chromium start, attempt ${attempt} of 3: ${(e as Error).message}`);
+      }
+    }
+    throw last;
+  }
+
+  private static async start(bin: string): Promise<Browser> {
     const b = new Browser();
     const port = 9400 + Math.floor(Math.random() * 400);
     b.profile = `${process.cwd()}/test/.tmp-chrome-${port}`;
@@ -38,8 +52,12 @@ export class Browser {
         `--user-data-dir=${b.profile}`,
         'about:blank',
       ],
-      { stdio: 'ignore' },
+      { stdio: ['ignore', 'ignore', 'pipe'] },
     );
+    let stderr = '';
+    b.proc.stderr?.on('data', (d) => (stderr = (stderr + d).slice(-1500))); // what Chromium says is the only clue when it will not start
+    let exited: string | undefined;
+    b.proc.on('exit', (code, sig) => (exited = `exited (code ${code}, signal ${sig})`));
     b.proc.unref(); // a browser that died or hangs must never keep the test run alive on its own
     // If the test run is interrupted (Ctrl+C, a timeout, a crash) the browser must not be left running: snap-packaged Chromium keeps going on its own.
     // (`chromium` can be a wrapper that starts the real browser elsewhere, so stop everything that uses this test profile, not just our child)
@@ -58,7 +76,7 @@ export class Browser {
         process.exit(1);
       });
     let targets: any[] = [];
-    for (let i = 0; i < 60 && !targets.length; i++) {
+    for (let i = 0; i < 60 && !targets.length && !exited; i++) {
       try {
         targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
       } catch {
@@ -66,7 +84,12 @@ export class Browser {
       }
     }
     const page = targets.find((t) => t.type === 'page');
-    if (!page) throw new Error('could not connect to Chromium');
+    if (!page) {
+      kill();
+      throw new Error(
+        `could not connect to Chromium${exited ? `: it ${exited}` : ''}. Its messages: ${stderr.trim() || '(none)'}`,
+      );
+    }
     b.ws = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((r) => (b.ws.onopen = r));
     b.ws.onmessage = (m) => {

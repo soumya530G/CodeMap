@@ -60,6 +60,12 @@ const cut = rawArgs[0] === 'run' ? rawArgs.indexOf('--') : -1;
 const args = cut >= 0 ? rawArgs.slice(0, cut) : rawArgs;
 const childCmd = cut >= 0 ? rawArgs.slice(cut + 1) : [];
 
+if (args.length === 1 && (args[0] === '--version' || args[0] === '-v')) {
+  const { VERSION } = await import('./version.js');
+  console.log(VERSION);
+  process.exit(0);
+}
+
 if (args.includes('-h') || args.includes('--help')) {
   const { helpFor, commands } = await import('./help.js');
   const word = args.find((a) => !a.startsWith('-') && Object.hasOwn(commands, a)); // `codemap diff --help` explains diff; anything else: the overview

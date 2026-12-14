@@ -167,6 +167,7 @@ const EXAMPLES = `EXAMPLES
   codemap blast "GET /users" --json       what breaks if this endpoint changes
   codemap diff main --markdown            a pull-request comment about a change
   codemap run [--dir D] -- pytest         run your tests; a caught error trace opens in the page
+  codemap --version                       which release is installed
 
 Add --help to any command for its own options. <thing> is a symbol name, a file path or name, path#name, or an endpoint like "GET /users".
 Settings can also live in <dir>/codemap.config.json.`;

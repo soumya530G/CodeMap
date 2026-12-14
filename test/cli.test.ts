@@ -93,6 +93,17 @@ test('--help prints the usage and exits 0', async () => {
   assert.doesNotMatch(r.out, /\x1b\[/, 'plain text when not on a terminal');
 });
 
+test('--version (and -v) print the installed version from package.json, and exit without starting a server', async () => {
+  const want = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')).version;
+  for (const flag of ['--version', '-v']) {
+    const r = await run([flag]);
+    assert.equal(r.code, 0);
+    assert.equal(r.out.trim(), want);
+    assert.doesNotMatch(r.out, /localhost/, 'it must not start serving');
+  }
+  assert.match((await run(['--help'])).out, /--version/);
+});
+
 test('`codemap analyze` writes the graph file', async () => {
   const r = await run(['analyze', 'test/fixtures/api', '-o', 'test/.tmp-cli/graph.json']);
   assert.equal(r.code, 0);

@@ -2325,7 +2325,7 @@ test(
     await b.waitFor(`document.querySelector('.ai-panel .ai-map')`);
     const text = await b.eval<string>(`document.querySelector('.ai-panel').innerText`);
     assert.match(text, /holds no AI/);
-    assert.match(text, /claude mcp add codemap -- codemap mcp --dir [^\n]*fixtures\/calls/);
+    assert.match(text, /claude mcp add codemap -- codemap mcp --dir [^\n]*fixtures[\\/]calls/);
     assert.equal(
       await b.eval(`[...document.querySelectorAll('.ai-code')].length`),
       3,

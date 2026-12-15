@@ -119,6 +119,7 @@ export class Browser {
       b.pending.get(d.id)?.(d);
     };
     await b.send('Page.enable');
+    await b.emulate([]);
     await b.send('Emulation.setDeviceMetricsOverride', {
       width: 1500,
       height: 950,
@@ -185,7 +186,11 @@ export class Browser {
 
   /** Pretend the OS asks for reduced motion (or any other media feature); pass [] to go back to normal. */
   async emulate(features: { name: string; value: string }[]) {
-    await this.send('Emulation.setEmulatedMedia', { features });
+    // unless a test asks for something else, motion is on: a machine with "show animations" turned off (a CI runner) must not change what the tests see
+    const motion = features.some((f) => f.name === 'prefers-reduced-motion');
+    await this.send('Emulation.setEmulatedMedia', {
+      features: motion ? features : [...features, { name: 'prefers-reduced-motion', value: 'no-preference' }],
+    });
   }
 
   /** Click something that is not an HTML element (SVG nodes have no .click()). */

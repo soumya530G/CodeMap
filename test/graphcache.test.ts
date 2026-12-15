@@ -2,6 +2,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
+import { resolve } from 'node:path';
 import { serve } from '../src/serve.js';
 
 const DIR = 'test/.tmp-graphcache';
@@ -156,7 +157,7 @@ test('the reading cache is kept on disk: a restart reuses it, an edit is still n
     const g1 = await (await fetch(`http://127.0.0.1:${first.port}/graph.json`)).text();
     for (let i = 0; i < 50 && !existsSync(cacheFile(DIR)); i++) await new Promise((r) => setTimeout(r, 50));
     assert.ok(existsSync(cacheFile(DIR)), 'saved after the first reading');
-    assert.ok(cacheFile(DIR).startsWith(HOME), 'inside the config folder, never the project');
+    assert.ok(resolve(cacheFile(DIR)).startsWith(resolve(HOME)), 'inside the config folder, never the project');
     first.server.close();
     const saved = loadParseCache(DIR);
     assert.ok(saved.size > 0 && saved.has('a.py'), 'the next start gets the earlier readings');

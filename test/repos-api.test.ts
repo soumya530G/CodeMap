@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test as nodeTest, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, execSync } from 'node:child_process';
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -18,6 +18,9 @@ const ENV = {
   GIT_CONFIG_SYSTEM: '/dev/null',
 };
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, env: ENV, encoding: 'utf8' }).trim();
+// these tests build local file:// repositories with symlinks, which is Linux-shaped; real links (https, ssh) work the same everywhere
+const skip = process.platform === 'win32' && 'uses file:// repositories and symlinks';
+const test = (name: string, fn: () => Promise<void> | void) => nodeTest(name, { skip }, fn);
 let server: Server,
   base = '';
 before(async () => {

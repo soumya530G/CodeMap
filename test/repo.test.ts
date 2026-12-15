@@ -207,39 +207,43 @@ function hostileRepo(): string {
   return (hostile = bare);
 }
 
-test('a hostile repository: only plain code files are written, as plain files, inside our folder; symlinks, submodules, secrets, scripts and odd names are not', async () => {
-  const bare = hostileRepo();
-  const canary = '/tmp/codemap-pwned';
-  rmSync(canary, { force: true });
-  const r = await fetchRepo(spec(`file://${bare}`), { ...opts('hostile'), maxFileKB: 100 });
-  const files = walk(join(r.dir))
-    .map((f) => ({ rel: f.path.slice(r.dir.length + 1), kind: f.kind }))
-    .sort((a, b) => (a.rel < b.rel ? -1 : 1));
-  assert.deepEqual(
-    files,
-    [
-      { rel: 'ok.py', kind: 'file' },
-      { rel: 'pkg/util.py', kind: 'file' },
-    ],
-    'two plain code files and nothing else',
-  );
-  assert.ok(
-    files.every((f) => f.kind === 'file'),
-    'no symlink or special file was created',
-  );
-  assert.equal(existsSync(canary), false, 'nothing from the repository was run');
-  assert.deepEqual(
-    r.meta.skipped,
-    { symlinks: 2, submodules: 1, unsafe: 2, notCode: 3, tooBig: 1 },
-    'each kind refused is counted: symlinks, submodule, bad names, .env / .sh / .txt, the big file',
-  );
-  assert.equal(readFileSync(join(r.dir, 'ok.py'), 'utf8'), 'def hello():\n    return 1\n');
-  assert.equal(
-    JSON.stringify(readdirSync(join(ROOT, 'cache-hostile', readdirSync(join(ROOT, 'cache-hostile'))[0]))),
-    JSON.stringify(['git', 'meta.json', 'tree']),
-  );
-  assert.equal(statSync(join(ROOT, 'cache-hostile')).mode & 0o077, 0, 'the cache folder is private (owner only)');
-});
+test(
+  'a hostile repository: only plain code files are written, as plain files, inside our folder; symlinks, submodules, secrets, scripts and odd names are not',
+  { skip: process.platform === 'win32' && 'needs symlinks and file names Windows does not allow' },
+  async () => {
+    const bare = hostileRepo();
+    const canary = '/tmp/codemap-pwned';
+    rmSync(canary, { force: true });
+    const r = await fetchRepo(spec(`file://${bare}`), { ...opts('hostile'), maxFileKB: 100 });
+    const files = walk(join(r.dir))
+      .map((f) => ({ rel: f.path.slice(r.dir.length + 1), kind: f.kind }))
+      .sort((a, b) => (a.rel < b.rel ? -1 : 1));
+    assert.deepEqual(
+      files,
+      [
+        { rel: 'ok.py', kind: 'file' },
+        { rel: 'pkg/util.py', kind: 'file' },
+      ],
+      'two plain code files and nothing else',
+    );
+    assert.ok(
+      files.every((f) => f.kind === 'file'),
+      'no symlink or special file was created',
+    );
+    assert.equal(existsSync(canary), false, 'nothing from the repository was run');
+    assert.deepEqual(
+      r.meta.skipped,
+      { symlinks: 2, submodules: 1, unsafe: 2, notCode: 3, tooBig: 1 },
+      'each kind refused is counted: symlinks, submodule, bad names, .env / .sh / .txt, the big file',
+    );
+    assert.equal(readFileSync(join(r.dir, 'ok.py'), 'utf8'), 'def hello():\n    return 1\n');
+    assert.equal(
+      JSON.stringify(readdirSync(join(ROOT, 'cache-hostile', readdirSync(join(ROOT, 'cache-hostile'))[0]))),
+      JSON.stringify(['git', 'meta.json', 'tree']),
+    );
+    assert.equal(statSync(join(ROOT, 'cache-hostile')).mode & 0o077, 0, 'the cache folder is private (owner only)');
+  },
+);
 
 /** A repository whose tree has entries named "..", ".git" and ".GIT" (made with raw objects, since git itself refuses to add them). */
 function trickyTreeRepo(): string {

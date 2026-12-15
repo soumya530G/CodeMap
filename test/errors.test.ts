@@ -86,7 +86,7 @@ test('the inbox keeps the newest error per project with a rising number, strips 
   assert.equal(a.source.includes('\u001b'), false);
   assert.equal(readCaught(join(ROOT, 'other')), undefined, 'another project has its own inbox');
   const dir = join(HOME, 'errors');
-  assert.equal(statSync(dir).mode & 0o077, 0, 'the folder is private');
+  if (process.platform !== 'win32') assert.equal(statSync(dir).mode & 0o077, 0, 'the folder is private'); // (Windows has no permission bits)
   assert.equal(reportCaught(proj, 'x', 'y'.repeat(100_000)).text.length, 40_000, 'the text is capped');
 });
 

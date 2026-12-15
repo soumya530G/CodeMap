@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from 'node:fs';
 import { VERSION } from './version.js';
-import { resolve } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -527,7 +527,8 @@ export async function runMcp(projectArg: string, baseOpts: Options = {}): Promis
       if (!file?.path || !file.lang)
         return reply({ error: true, text: `${describe(n)} has no source file CodeMap can show.` });
       const abs = resolve(project, file.path);
-      if (!abs.startsWith(project + '/') && abs !== project)
+      const inside = relative(project, abs); // (not a '/' prefix test: Windows paths use backslashes)
+      if (inside === '..' || inside.startsWith('..' + sep) || isAbsolute(inside))
         return reply({ error: true, text: 'That path is outside the project.' });
       if (statSync(abs).size > maxBytes) return reply({ error: true, text: `${file.path} is too big to show.` });
       const all = readFileSync(abs, 'utf8').split(/\r?\n/);

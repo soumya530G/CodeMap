@@ -139,7 +139,7 @@ const TooBig = ({ size }: { size: { sizeKB: number; limitKB: number; abs: string
   <div className="code-problem">
     📏 This file is {mb(size.sizeKB)}, too big to show here (files up to {mb(size.limitKB)} are shown in full).
     <br />
-    <a className="chip-link" href={`vscode://file/${size.abs}`}>
+    <a className="chip-link" href={`vscode://file/${size.abs.replace(/\\/g, '/')}`}>
       Open it in your editor
     </a>
     <small>
@@ -374,7 +374,7 @@ function CodePane({
 
   const title = pkg ? `📦 ${pkg}` : (sym?.name ?? file.name);
   const where = pkg ? `used in ${file.name}` : sym ? `${file.name} · lines ${start}–${end}` : `${file.name}`;
-  const openInEditor = def.data ? `vscode://file/${def.data.abs}:${start}` : undefined;
+  const openInEditor = def.data ? `vscode://file/${def.data.abs.replace(/\\/g, '/')}:${start}` : undefined;
 
   return (
     <section

@@ -4,6 +4,8 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
 ### Added
 
 - `codemap --version` (and `-v`) prints the installed version.
@@ -13,6 +15,15 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 - A mistyped flag is now an error that suggests the right one (`unknown option '--prot'`, `Did you mean --port?`). It used to be ignored silently.
 - The MCP server reports the real CodeMap version to AI tools (it said 0.1.0).
+- The command line is built on [Commander](https://github.com/tj/commander.js) in place of hand-written parsing, so help screens and checks come from one definition. Commands, flags, exit codes and messages are otherwise unchanged.
+
+### Fixed
+
+- **Windows.** CodeMap's tests now also run on Windows, which found three bugs, all fixed:
+  - the MCP `read_code` tool always answered "That path is outside the project";
+  - the built page files were never cached by the browser;
+  - the "open in editor" links used a path form VS Code does not accept.
+- Starting the browser for the UI tests is retried and reports what went wrong, which makes the test run steadier.
 
 ## [0.2.0] - 2026-12-14
 

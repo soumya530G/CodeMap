@@ -19,3 +19,16 @@ jobs:
       - run: npm run format:check
       - run: npm test
       - run: npm run build
+  # The same tests on Windows, where `npm test` also drives a real browser (Chrome or Edge, both on the runner).
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build

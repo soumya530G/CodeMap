@@ -1,18 +1,47 @@
 // Minimal headless-Chromium driver over the DevTools protocol (no extra dependencies).
 import { spawn, spawnSync, execFileSync, type ChildProcess } from 'node:child_process';
-import { mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** A Chromium-based browser to drive: $CHROME_BIN if set, else the usual names on PATH (Linux, macOS) or the usual install folders (Windows). */
 export function findChromium(): string | undefined {
-  for (const bin of ['chromium-browser', 'chromium', 'google-chrome', 'google-chrome-stable']) {
-    try {
-      execFileSync('which', [bin], { stdio: 'ignore' });
-      return bin;
-    } catch {
-      /* try next */
-    }
+  const given = process.env.CHROME_BIN;
+  if (given && (existsSync(given) || onPath(given))) return given;
+  if (process.platform === 'win32') {
+    const roots = [process.env['ProgramFiles'], process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(
+      (r): r is string => !!r,
+    );
+    for (const root of roots)
+      for (const rel of ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe']) {
+        const full = join(root, rel);
+        if (existsSync(full)) return full;
+      }
+    return undefined;
   }
+  return ['chromium-browser', 'chromium', 'google-chrome', 'google-chrome-stable'].find(onPath);
+}
+
+function onPath(bin: string): boolean {
+  try {
+    execFileSync('which', [bin], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Stop the browser and everything it started (it can be a wrapper, or snap-packaged, that keeps going on its own). */
+function stopBrowser(proc: ChildProcess, profile: string) {
+  try {
+    proc.kill('SIGKILL');
+  } catch {
+    /* gone already */
+  }
+  if (process.platform === 'win32') {
+    if (proc.pid) spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore' });
+  } else spawnSync('pkill', ['-9', '-f', `--user-data-dir=${profile}`]);
 }
 
 export class Browser {
@@ -61,14 +90,7 @@ export class Browser {
     b.proc.unref(); // a browser that died or hangs must never keep the test run alive on its own
     // If the test run is interrupted (Ctrl+C, a timeout, a crash) the browser must not be left running: snap-packaged Chromium keeps going on its own.
     // (`chromium` can be a wrapper that starts the real browser elsewhere, so stop everything that uses this test profile, not just our child)
-    const kill = () => {
-      try {
-        b.proc.kill('SIGKILL');
-      } catch {
-        /* gone already */
-      }
-      spawnSync('pkill', ['-9', '-f', `--user-data-dir=${b.profile}`]);
-    };
+    const kill = () => stopBrowser(b.proc, b.profile);
     process.once('exit', kill);
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
       process.once(sig, () => {
@@ -201,12 +223,7 @@ export class Browser {
     } catch {
       /* already closed */
     }
-    try {
-      this.proc.kill('SIGKILL');
-    } catch {
-      /* gone already */
-    }
-    spawnSync('pkill', ['-9', '-f', `--user-data-dir=${this.profile}`]);
+    stopBrowser(this.proc, this.profile);
     await sleep(200);
     rmSync(this.profile, { recursive: true, force: true });
   }

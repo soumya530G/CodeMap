@@ -48,6 +48,17 @@ CodeMap has no built-in updater (an npm package cannot update itself), so you up
 
 To see what you have: `codemap --version` (from the release after 0.2.0), or `npm ls -g codemap-ui`. The newest release is `npm view codemap-ui version`.
 
+## Shell completion
+
+Press Tab to complete commands (`codemap bl<Tab>` gives `blast`) and flags (`codemap diff --f<Tab>`). Add the line for your shell once, then open a new terminal. It needs `codemap` on your `PATH`, so it is for the installed command, not `npx`.
+
+| Shell      | Add this                                                                                                        |
+| ---------- | --------------------------------------------------------------------------------------------------------------- |
+| bash       | `echo 'source <(codemap completion bash)' >> ~/.bashrc`                                                         |
+| zsh        | `echo 'source <(codemap completion zsh)' >> ~/.zshrc`                                                           |
+| fish       | `codemap completion fish > ~/.config/fish/completions/codemap.fish`                                             |
+| PowerShell | `codemap completion powershell \| Out-String \| Invoke-Expression` (put it in your profile: `notepad $PROFILE`) |
+
 ## Good to know
 
 - **Several projects at once** (say, two VS Code windows): run `codemap` in each folder. Each gets its own port and browser tab, and ports never clash: it tries the port the project used last time (else 4173), then asks your operating system for any free one.

@@ -598,6 +598,23 @@ test('a mistyped flag is an error that names it and suggests the right one; word
   assert.equal(r.out.trim(), 'hi -h --dir x', 'the command got every word after the --, untouched');
 });
 
+test('shell completion: scripts for each shell, and the suggestions come from the real commands and flags', async () => {
+  for (const shell of ['bash', 'zsh', 'fish', 'powershell']) {
+    const r = await run(['completion', shell]);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /codemap/, `${shell}: the script is for codemap`);
+    assert.ok(r.out.length > 500, `${shell}: a real script`);
+  }
+  const names = (await run(['complete', '--', ''])).out;
+  for (const c of ['serve', 'diff', 'blast', 'who-uses', 'completion'])
+    assert.match(names, new RegExp(`^${c}\\t`, 'm'));
+  assert.match((await run(['complete', '--', 'bl'])).out, /^blast\t/m, 'a word is completed to the command');
+  const flags = (await run(['complete', '--', 'blast', '--de'])).out;
+  assert.match(flags, /^--depth\t/m);
+  assert.doesNotMatch(flags, /--port/, "another command's flags are not offered");
+  assert.match((await run(['complete', '--', 'completion', ''])).out, /^zsh\t[\s\S]*^powershell\t/m, 'the shell names');
+});
+
 test('--flag=value works like --flag value (the help shows that form)', async () => {
   const { url } = await start(['test/fixtures/api', '--port=0', '--no-open']);
   assert.equal(await rootOf(url), 'api');

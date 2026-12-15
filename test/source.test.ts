@@ -26,7 +26,7 @@ test('/source returns the requested lines of a code file (works even before the 
   assert.equal(body.total, 7);
   assert.equal(body.lines.length, 3);
   assert.match(body.lines[0], /export class Widget/);
-  assert.match(body.abs, /test\/fixtures\/methods\/ts\/lib\.ts$/);
+  assert.match(body.abs, /test[\\/]fixtures[\\/]methods[\\/]ts[\\/]lib\.ts$/);
 });
 
 test('/source clamps ranges instead of failing, and has no trailing phantom line', async () => {
@@ -150,7 +150,7 @@ test('a file that is over the size limit says so (size, limit, where it is) inst
     const j = (await r.json()) as any;
     assert.equal(r.status, 413);
     assert.deepEqual([j.tooBig, j.sizeKB, j.limitKB], [true, 47, 20]);
-    assert.match(j.abs, /\.tmp-toobig\/a\.py$/);
+    assert.match(j.abs, /\.tmp-toobig[\\/]a\.py$/);
     assert.equal((await fetch(`${url}/source?path=../x.py`)).status, 400);
   } finally {
     s.server.close();

@@ -1,0 +1,2 @@
+# Check files out with Unix line endings everywhere, so formatting checks and tests behave the same on Windows
+* text=auto eol=lf

@@ -65,7 +65,7 @@ test('`codemap` with no folder reads the current directory', async () => {
   const { url, out } = await start(['--no-open', '-p', '0'], 'test/fixtures/api');
   assert.equal(await rootOf(url), 'api');
   assert.match(out(), /Press Ctrl\+C to stop/);
-  assert.match(out(), /reading .*test\/fixtures\/api/);
+  assert.match(out(), /reading .*test[\\/]fixtures[\\/]api/);
 });
 
 test('`codemap <dir>` and `codemap serve <dir>` both work, from any current directory', async () => {

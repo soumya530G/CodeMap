@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { join, extname, dirname, normalize } from 'node:path';
+import { join, extname, dirname, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -642,7 +642,7 @@ export function serve(
           lines: all.slice(from - 1, to),
         });
       }
-      const rel = normalize(url.pathname === '/' ? '/index.html' : url.pathname);
+      const rel = posix.normalize(url.pathname === '/' ? '/index.html' : url.pathname);
       if (rel.includes('..')) {
         res.statusCode = 400;
         res.end();

@@ -46,7 +46,7 @@ CodeMap has no built-in updater (an npm package cannot update itself), so you up
 | [mise](https://mise.jdx.dev) (`npm:codemap-ui`) | `mise upgrade --bump npm:codemap-ui` (`--bump` also moves the version written in your `mise.toml`) |
 | From source (a clone of the repo)               | `git pull`, then `npm install` and `npm run build`                                                 |
 
-To see what you have: `codemap --version` (from the release after 0.2.0), or `npm ls -g codemap-ui`. The newest release is `npm view codemap-ui version`.
+To see what you have: `codemap --version` (from 0.3.0 on; on older releases use `npm ls -g codemap-ui`). The newest release is `npm view codemap-ui version`.
 
 ## Shell completion
 

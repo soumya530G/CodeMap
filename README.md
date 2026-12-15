@@ -48,7 +48,7 @@ Solid arrows are sure matches; dashed ones are marked **best guess**. CodeMap re
 
 ## Languages
 
-Python, Go, JavaScript / TypeScript (and TSX), HTML and CSS. Anything else still shows up in the tree. API detection covers Flask, FastAPI, `net/http`, gin, echo, chi, Express and Fastify, plus `fetch`, `axios` and `requests` calls.
+Python, Go, JavaScript / TypeScript (and TSX), HTML and CSS. Anything else still shows up in the tree; Markdown and text files can also be opened in the code panel to read. API detection covers Flask, FastAPI, `net/http`, gin, echo, chi, Express and Fastify, plus `fetch`, `axios` and `requests` calls.
 
 ## Read on
 

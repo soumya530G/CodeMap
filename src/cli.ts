@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { Command, CommanderError, Option } from 'commander';
 import tab from '@bomb.sh/tab/commander';
+import { styleText } from 'node:util';
 import { VERSION } from './version.js';
 import { analyzeCached } from './analyzer/diskcache.js';
 import { lastPort, openBrowser, rememberPort, runningServer, serveWithFallback } from './launch.js';
@@ -321,7 +322,10 @@ async function cmdContext(dirArg: string | undefined, o: O): Promise<never> {
 
 const collect = (v: string, all: string[] = []) => [...all, v]; // lets --ignore be given more than once
 
-const EXAMPLES = `Examples:
+const paint = (format: 'bold' | 'cyan' | 'yellow') => (text: string) =>
+  styleText(format, text, { validateStream: false });
+
+const EXAMPLES = `${paint('bold')('Examples:')}
   codemap                                 open this folder
   codemap ~/dev/app -p 5000               open another folder on port 5000
   codemap https://github.com/org/repo     open a repository by link (downloaded with plain git; nothing from it is run)
@@ -340,6 +344,15 @@ const program = new Command('codemap')
   .usage('[OPTIONS] [DIR]')
   .version(VERSION, '-v, --version', 'print the installed version and exit')
   .helpOption('-h, --help', 'show this help')
+  .configureHelp({
+    // colour only draws attention: titles bold, what you type (commands, flags) cyan, placeholders yellow.
+    // Commander removes the colour again when the output is not a terminal or NO_COLOR is set, so pipes, files and tests stay plain.
+    styleTitle: paint('bold'),
+    styleSubcommandTerm: paint('cyan'),
+    styleOptionTerm: paint('cyan'),
+    styleArgumentTerm: paint('yellow'),
+    styleCommandText: paint('cyan'),
+  })
   .exitOverride() // errors come back to us (below) instead of ending the program inside Commander
   .configureOutput({
     outputError: (text, write) => {

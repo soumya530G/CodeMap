@@ -140,6 +140,17 @@ test('read_code shows a function or a line window of a file with line numbers, c
   assert.equal(noFile.error, true);
 });
 
+test('read_code also reads Markdown and text files, and refuses settings files', async () => {
+  const c = await connect('docs');
+  const md = await call(c, 'read_code', { thing: 'README.md' });
+  assert.match(md.text, /README\.md lines 1-6 of 6[\s\S]*1  # The docs project[\s\S]*3  Some \*markdown\* text/);
+  const txt = await call(c, 'read_code', { thing: 'notes/todo.txt' });
+  assert.match(txt.text, /todo\.txt lines 1-2 of 2[\s\S]*2  Call the printer person\./);
+  const yaml = await call(c, 'read_code', { thing: 'config.yaml' });
+  assert.equal(yaml.error, true, 'a settings file is not shown');
+  assert.doesNotMatch(yaml.text, /not-for-the-code-panel/);
+});
+
 test('long answers are cut with a note ("… and N more"), so they fit an assistant\'s memory', async () => {
   const c = await connect('fan');
   const b = await call(c, 'blast_radius', { thing: 'm01.py' });

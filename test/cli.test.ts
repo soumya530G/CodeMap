@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, execSync, spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:net';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -585,6 +585,21 @@ test('help: the overview lists every command, each command has its own help, and
   assert.match(diff, /--fail-on-broken/);
   assert.doesNotMatch(diff, /--no-open/, 'a command shows only its own options');
   assert.match((await run(['blast', '-h'])).out, /--depth/);
+});
+
+test('help is coloured on a terminal (bold titles, cyan commands and flags) and plain when piped or with NO_COLOR', () => {
+  const help = (env: Record<string, string>) => {
+    const clean = { ...process.env };
+    delete clean.NO_COLOR;
+    delete clean.FORCE_COLOR;
+    return execFileSync(process.execPath, [CLI, 'diff', '--help'], { env: { ...clean, ...env }, encoding: 'utf8' });
+  };
+  const coloured = help({ FORCE_COLOR: '1' });
+  assert.match(coloured, /\x1b\[1mOptions:/, 'titles are bold');
+  assert.match(coloured, /\x1b\[36m--markdown\x1b\[39m/, 'flags are cyan');
+  assert.equal(coloured.replace(/\x1b\[[0-9;]*m/g, ''), help({}), 'the same words with or without colour');
+  assert.doesNotMatch(help({}), /\x1b\[/, 'piped: plain');
+  assert.doesNotMatch(help({ NO_COLOR: '1' }), /\x1b\[/, 'NO_COLOR: plain');
 });
 
 test('a mistyped flag is an error that names it and suggests the right one; words after -- belong to `run`, flags and all', async () => {

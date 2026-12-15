@@ -4,6 +4,15 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **Markdown and text files open in the code panel** (`.md`, `.markdown`, `.txt`), as plain text with line numbers, and the MCP `read_code` tool reads them too. Before, they showed in the Tree but could not be opened. Settings files (`.toml`, `.yaml`, `.json`, `.env`) stay closed on purpose.
+
+### Changed
+
+- The command-line help is coloured on a terminal (bold titles, cyan commands and flags). It stays plain when piped, and `NO_COLOR` turns it off.
+- The Welcome card's progress line no longer repeats "You've opened N of M code files": the bar and **start over** remain.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

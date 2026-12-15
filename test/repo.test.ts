@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   __test,
   cleanRef,
@@ -196,10 +197,13 @@ function hostileRepo(): string {
   writeFileSync(join(work, '.env'), 'SECRET=hunter2\n'); // a secret file: not a code file, never written
   writeFileSync(join(work, 'notes.txt'), 'hello\n');
   writeFileSync(join(work, 'big.py'), 'x = 1\n'.repeat(30_000)); // 180 KB: over the limit set in the test
-  writeFileSync(join(work, 'evil\u001b[31mname.py'), 'def sneaky():\n    pass\n'); // terminal escape code in the name
-  writeFileSync(join(work, 'line\nbreak.py'), 'def sneaky2():\n    pass\n'); // newline in the name
-  symlinkSync('/etc/passwd', join(work, 'link.py')); // a symlink at a secret
-  symlinkSync('../../../../etc', join(work, 'pkg', 'etc.py'));
+  if (process.platform !== 'win32') {
+    // (Windows cannot hold file names like these, and symlinks need special rights there)
+    writeFileSync(join(work, 'evil\u001b[31mname.py'), 'def sneaky():\n    pass\n'); // terminal escape code in the name
+    writeFileSync(join(work, 'line\nbreak.py'), 'def sneaky2():\n    pass\n'); // newline in the name
+    symlinkSync('/etc/passwd', join(work, 'link.py')); // a symlink at a secret
+    symlinkSync('../../../../etc', join(work, 'pkg', 'etc.py'));
+  }
   git(work, 'add', '-A');
   git(work, 'update-index', '--add', '--cacheinfo', `160000,${'a'.repeat(40)},submod`); // a submodule entry
   git(work, 'commit', '-q', '-m', 'hostile');
@@ -214,7 +218,7 @@ test(
     const bare = hostileRepo();
     const canary = '/tmp/codemap-pwned';
     rmSync(canary, { force: true });
-    const r = await fetchRepo(spec(`file://${bare}`), { ...opts('hostile'), maxFileKB: 100 });
+    const r = await fetchRepo(spec(pathToFileURL(bare).href), { ...opts('hostile'), maxFileKB: 100 });
     const files = walk(join(r.dir))
       .map((f) => ({ rel: f.path.slice(r.dir.length + 1), kind: f.kind }))
       .sort((a, b) => (a.rel < b.rel ? -1 : 1));
@@ -287,7 +291,7 @@ test('a repository with ".." and ".git" entries cannot write outside the folder 
   let result: Awaited<ReturnType<typeof fetchRepo>> | undefined,
     refused = '';
   try {
-    result = await fetchRepo(spec(`file://${bare}`), o);
+    result = await fetchRepo(spec(pathToFileURL(bare).href), o);
   } catch (e) {
     refused = (e as Error).message;
   }
@@ -316,11 +320,11 @@ test('a repository with ".." and ".git" entries cannot write outside the folder 
 test('the download is stopped and removed when the repository is bigger than the limit; a limit on file count is respected', async () => {
   const bare = hostileRepo();
   await assert.rejects(
-    fetchRepo(spec(`file://${bare}`), { ...opts('size'), maxBytes: 20_000 }),
+    fetchRepo(spec(pathToFileURL(bare).href), { ...opts('size'), maxBytes: 20_000 }),
     /bigger than the limit/,
   );
   assert.deepEqual(readdirSync(join(ROOT, 'cache-size')), [], 'nothing is left behind');
-  const few = await fetchRepo(spec(`file://${bare}`), { ...opts('few'), maxFiles: 1 });
+  const few = await fetchRepo(spec(pathToFileURL(bare).href), { ...opts('few'), maxFiles: 1 });
   assert.equal(few.meta.files, 1);
 });
 
@@ -341,7 +345,10 @@ test("links git must never follow are refused even if a caller got past the chec
   assert.match(ext.err, /not allowed|protocol/i);
   assert.equal(existsSync(canary), false, 'the command in the link was not run');
   const bare = hostileRepo();
-  const file = await __test.runGit(['ls-remote', '--', `file://${bare}`], { allowLocal: false, timeoutMs: 20_000 });
+  const file = await __test.runGit(['ls-remote', '--', pathToFileURL(bare).href], {
+    allowLocal: false,
+    timeoutMs: 20_000,
+  });
   assert.notEqual(file.code, 0);
   assert.match(file.err, /not allowed|protocol/i);
 });
@@ -371,13 +378,13 @@ test('git is told never to prompt, run hooks, follow submodules or foreign redir
 test('a repository is cached (a second fetch of the same commit is quick and reused), a folder of it can be opened, and the cache can be listed, removed and cleared', async () => {
   const bare = hostileRepo();
   const o = opts('cache'),
-    s = spec(`file://${bare}`, { key: 'a'.repeat(20) });
+    s = spec(pathToFileURL(bare).href, { key: 'a'.repeat(20) });
   const first = await fetchRepo(s, o);
   assert.equal(first.reused, false);
   const second = await fetchRepo(s, o);
   assert.equal(second.reused, true, 'same commit: nothing is written again');
   assert.equal(JSON.stringify(readFileSync(join(o.cacheRoot, s.key, 'meta.json'), 'utf8')).includes('SECRET'), false);
-  const sub = await fetchRepo(spec(`file://${bare}`, { key: 'b'.repeat(20), subdir: 'pkg' }), o);
+  const sub = await fetchRepo(spec(pathToFileURL(bare).href, { key: 'b'.repeat(20), subdir: 'pkg' }), o);
   assert.deepEqual(
     walk(sub.dir).map((f) => f.path.slice(sub.dir.length + 1)),
     ['util.py'],

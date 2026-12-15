@@ -4,6 +4,16 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- `codemap --version` (and `-v`) prints the installed version.
+- **Shell completion.** `codemap completion bash|zsh|fish|powershell` prints a script that completes commands, flags and shell names with Tab. See [Install](docs/install.md#shell-completion).
+
+### Changed
+
+- A mistyped flag is now an error that suggests the right one (`unknown option '--prot'`, `Did you mean --port?`). It used to be ignored silently.
+- The MCP server reports the real CodeMap version to AI tools (it said 0.1.0).
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

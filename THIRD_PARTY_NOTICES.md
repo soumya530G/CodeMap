@@ -4,6 +4,7 @@ CodeMap bundles or depends on the following packages (production dependencies, i
 
 | Package | License | Source |
 | --- | --- | --- |
+| @bomb.sh/tab@0.0.24 | MIT | https://github.com/bombshell-dev/tab |
 | @fontsource-variable/nunito@5.3.0 | OFL-1.1 | https://github.com/fontsource/font-files |
 | @hono/node-server@2.1.11 | MIT | https://github.com/honojs/node-server |
 | @modelcontextprotocol/sdk@1.32.2 | MIT | https://github.com/modelcontextprotocol/typescript-sdk |

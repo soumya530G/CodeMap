@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { Command, CommanderError, Option } from 'commander';
+import tab from '@bomb.sh/tab/commander';
 import { VERSION } from './version.js';
 import { analyzeCached } from './analyzer/diskcache.js';
 import { lastPort, openBrowser, rememberPort, runningServer, serveWithFallback } from './launch.js';
@@ -481,6 +482,10 @@ program.addHelpText('after', () => {
   const options = own.slice(own.indexOf('Options:') + 'Options:'.length).replace(/^\n/, '');
   return `\nOptions for opening a project (the default command, the same as \`codemap serve\`):\n${options}\n${EXAMPLES}\n`;
 });
+
+// `codemap completion bash|zsh|fish|powershell` prints a completion script; the shell then asks `codemap complete -- …` for suggestions.
+// It reads the commands and flags above, so it can never drift from them.
+tab(program, { completionCommandName: 'completion' });
 
 try {
   await program.parseAsync(process.argv);

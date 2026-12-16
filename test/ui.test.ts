@@ -24,6 +24,7 @@ let many = '';
 let chain = '';
 let dead = '';
 let docs = '';
+let morerows = '';
 const servers: Server[] = [];
 
 const HOME = resolve('test/.tmp-home-ui'); // where the servers keep saved state during these tests (never your real one)
@@ -46,6 +47,7 @@ before(async () => {
     ['test/fixtures/chain', (u: string) => (chain = u)],
     ['test/fixtures/dead', (u: string) => (dead = u)],
     ['test/fixtures/docs', (u: string) => (docs = u)],
+    ['test/fixtures/morerows', (u: string) => (morerows = u)],
   ] as const) {
     const { server, port } = await serve(dir, 0, {}, true);
     servers.push(server);
@@ -174,8 +176,7 @@ test('relations: debug panel explains the file; third-party filter hides package
 test('relations: "imported by" opens the importing file with an arrow into this box', { skip }, async () => {
   await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
   await b.click('.filters > button');
-  await b.click('.opt', 'Used by'); // optional section: off by default
-  await b.click('.toggle', 'Used by');
+  await b.click('.toggle', 'Used by'); // on by default
   await b.click('.row.user');
   await b.waitFor(
     `document.querySelectorAll('.react-flow__node').length === 2 && document.querySelectorAll('.react-flow__edge').length === 1`,
@@ -205,15 +206,22 @@ test('go same-package references show as rows and can be hidden with the same-pa
   await b.waitFor(`!(${hasHelper})`);
 });
 
-test('boxes are calm by default: no "Defined here" or "Used by" unless you tick them', { skip }, async () => {
-  await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
-  const optional = `[...document.querySelectorAll('.card .toggle')].filter(t => /Defined here|Used by/.test(t.textContent)).length`;
-  assert.equal(await b.eval(optional), 0);
-  await b.click('.filters > button');
-  await b.click('.opt', 'Defined here');
-  await b.click('.opt', 'Used by');
-  await b.waitFor(`${optional} === 2`);
-});
+test(
+  'boxes by default: "Used by" is on, "Defined here" is off until you tick it; "Used by" can be switched off',
+  { skip },
+  async () => {
+    await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
+    const count = (w: string) =>
+      `[...document.querySelectorAll('.card .toggle')].filter(t => /${w}/.test(t.textContent)).length`;
+    assert.equal(await b.eval(count('Used by')), 1, 'Used by is on from the start');
+    assert.equal(await b.eval(count('Defined here')), 0, 'Defined here is off');
+    await b.click('.filters > button');
+    await b.click('.opt', 'Defined here');
+    await b.waitFor(`${count('Defined here')} === 1`);
+    await b.click('.opt', 'Used by');
+    await b.waitFor(`${count('Used by')} === 0`);
+  },
+);
 
 test('Defined here lists things in the order they are written in the file (not alphabetically)', { skip }, async () => {
   await fresh(`${methods}/?file=file:ts/lib.ts`, `document.querySelector('.card')`);
@@ -235,7 +243,7 @@ test(
     await fresh(`${gopkg}/?file=file:a.go`, `document.querySelector('.card .row.flatrow')`);
     assert.equal(await b.eval<number>(`document.querySelectorAll('.card .grp-head').length`), 0, 'flat by default');
     const names = await b.eval<string[]>(
-      `[...document.querySelectorAll('.card .row.flatrow .name')].map(x => x.textContent.replace('best guess', ''))`,
+      `[...document.querySelectorAll('.card .row.flatrow .name')].map(x => x.textContent.replace('inferred', ''))`,
     );
     assert.deepEqual(names.slice(0, 3), ['helper', 'Config', 'maxRetries'], `file order, got ${names}`); // a.go uses them on lines 12, 13, 14
     assert.match(
@@ -599,21 +607,20 @@ test('Test files are hidden in the Tree until Test files is ticked in Filters', 
 });
 
 test(
-  'Text size (Cozy / Compact) lives in Filters, not the top bar, and still switches the size',
+  'There is no colour button and no Text size choice: files always have their own colours and the text size is the bigger one',
   { skip },
   async () => {
     await fresh(`${prefix}/`, `document.querySelector('.tnode')`);
     assert.equal(
-      await b.eval(`document.querySelector('nav .density-btn') === null`),
+      await b.eval(`document.querySelector('nav .density-btn, nav .colour-btn') === null`),
       true,
-      'no size button in the top bar',
+      'no size or colour button in the top bar',
     );
-    assert.equal(await b.eval(`document.documentElement.dataset.density`), 'cozy');
+    assert.equal(await b.eval(`document.documentElement.dataset.density`), undefined, 'no size switch left');
     await b.click('.filters > button');
-    await b.click('.chip', 'Compact');
-    await b.waitFor(`document.documentElement.dataset.density === 'compact'`);
-    await b.click('.chip', 'Cozy');
-    await b.waitFor(`document.documentElement.dataset.density === 'cozy'`);
+    await b.waitFor(`document.querySelector('.panel')`);
+    assert.doesNotMatch(await b.eval<string>(`document.querySelector('.panel').innerText`), /Text size|Cozy|Compact/);
+    await b.click('.filters > button');
     assert.equal(
       await b.eval(`document.querySelector('nav button[title="Sync latest code"]') !== null`),
       true,
@@ -641,10 +648,12 @@ test(
     await b.waitFor(`/Filters \\(7\\)/.test(document.querySelector('.filters > button').textContent)`); // six boxes ticked + one chip off
     await b.click('.reset');
     await b.waitFor(`document.querySelector('.filters > button').textContent.trim() === '⚙ Filters'`);
-    assert.equal(
-      await b.eval(`document.querySelectorAll('.panel .opt input:checked').length`),
-      0,
-      'every checkbox is off again',
+    assert.deepEqual(
+      await b.eval(
+        `[...document.querySelectorAll('.panel .opt input:checked')].map(x => x.closest('.opt').textContent.trim())`,
+      ),
+      ['Used by (which files use this one)'],
+      'every checkbox is back to its start: only "Used by" is on',
     );
     const on = await b.eval<string[]>(`[...document.querySelectorAll('.panel .chip.on')].map(x => x.textContent)`);
     assert.ok(
@@ -1753,9 +1762,8 @@ test(
   async () => {
     await fresh(`${prefix}/?file=file:py/routers/items.py`, `document.querySelector('.card')`);
     await b.click('.filters > button');
-    await b.click('.opt', 'Defined here');
-    await b.click('.opt', 'Used by');
-    await b.click('.filters > button'); // both are off until ticked
+    await b.click('.opt', 'Defined here'); // (Used by is already on)
+    await b.click('.filters > button');
     await b.eval(`document.querySelectorAll('.card .toggle').forEach(e => e.click()); 0`);
     await b.waitFor(`document.querySelector('.card .row.def')`);
     const m = await b.eval<{ gapL: number; gapR: number; panel: boolean; sameAsUses: boolean }>(`(() => {
@@ -2518,6 +2526,12 @@ test(
       assert.match(await b.eval<string>(`document.querySelector('.prog .num').textContent`), /0 \/ 2/);
       assert.equal(await b.eval(`document.title`), 'CodeMap · demo-app'); // not the cache folder's name ("tree")
       assert.equal(await b.eval(`document.querySelector('.start h2 .pn')?.textContent`), 'demo-app');
+      const tree = await b.eval<string[]>(`[...document.querySelectorAll('.tnode')].map(n => n.textContent.trim())`);
+      assert.ok(
+        tree.some((t) => /^[–+]?demo-app/.test(t)),
+        `the Tree's root folder carries the repository's name: ${tree}`,
+      );
+      assert.ok(!tree.some((t) => /^[–+]?tree/.test(t)), `not the cache folder's name: ${tree}`);
       // remove the copy from the list (back on the first page)
       await b.goto(`${calls}/?tab=tree`, `document.querySelector('.tnode')`);
       await realClick(`document.querySelector('button.tab-open')`);
@@ -3319,28 +3333,32 @@ test('Progress: explored files and folders get rings in the tree', { skip }, asy
   assert.equal(await b.eval(`!!document.querySelector('.tnode .ring.full')`), false, 'not complete yet (3 of 4)');
 });
 
-test('Progress: finishing a folder celebrates once (toast + gold ring); start over resets', { skip }, async () => {
-  await fresh(`${ov}/?file=file:js/app.js`, `document.querySelector('.card')`);
-  await b.click('.open-all', 'open all');
-  await b.waitFor(`${pill}.includes('3 / 7')`);
-  assert.equal(await b.eval(`!!document.querySelector('.toast')`), false, 'no party yet');
-  await search('third.js'); // the last file of js/
-  await b.waitFor(`document.querySelector('.toast')`);
-  assert.match(await b.eval<string>(`document.querySelector('.toast').innerText`), /explored every file in js\//);
-  await b.click('nav .tab-tree');
-  await b.waitFor(`document.querySelector('.tnode .ring.full')`);
-  await sleep(500);
-  await b.goto(`${ov}/?file=file:js/util.js`, `document.querySelector('.card')`); // revisit: already celebrated
-  await b.eval(`new Promise(r => setTimeout(r, 500))`);
-  assert.equal(await b.eval(`!!document.querySelector('.toast')`), false, 'celebrated once only');
-  await b.click('nav button', '🏠');
-  await b.waitFor(`document.querySelector('.start .linklike')`);
-  const prog = await b.eval<string>(`document.querySelector('.start-prog').innerText`);
-  assert.match(prog, /start over/, 'the way back to zero is there');
-  assert.doesNotMatch(prog, /You've opened|code files/, 'the Welcome card shows the bar, not a sentence about it');
-  await b.click('.start .linklike', 'start over');
-  await b.waitFor(`${pill}.includes('0 / 7')`);
-});
+test(
+  'Progress: finishing a folder celebrates once (toast + gold ring); the Welcome card has no progress bar',
+  { skip },
+  async () => {
+    await fresh(`${ov}/?file=file:js/app.js`, `document.querySelector('.card')`);
+    await b.click('.open-all', 'open all');
+    await b.waitFor(`${pill}.includes('3 / 7')`);
+    assert.equal(await b.eval(`!!document.querySelector('.toast')`), false, 'no party yet');
+    await search('third.js'); // the last file of js/
+    await b.waitFor(`document.querySelector('.toast')`);
+    assert.match(await b.eval<string>(`document.querySelector('.toast').innerText`), /explored every file in js\//);
+    await b.click('nav .tab-tree');
+    await b.waitFor(`document.querySelector('.tnode .ring.full')`);
+    await sleep(500);
+    await b.goto(`${ov}/?file=file:js/util.js`, `document.querySelector('.card')`); // revisit: already celebrated
+    await b.eval(`new Promise(r => setTimeout(r, 500))`);
+    assert.equal(await b.eval(`!!document.querySelector('.toast')`), false, 'celebrated once only');
+    await b.click('nav button', '🏠');
+    await b.waitFor(`document.querySelector('.start')`);
+    assert.equal(
+      await b.eval(`!!document.querySelector('.start-prog')`),
+      false,
+      'the Welcome card has no progress bar',
+    );
+  },
+);
 
 // ───────────────────────── motion ─────────────────────────
 test('Motion: tree children slide out of the folder you open', { skip }, async () => {
@@ -3522,7 +3540,7 @@ test(
   },
 );
 
-test('Arrows are static: solid for sure matches, dashed for best guesses', { skip }, async () => {
+test('Arrows are static: solid for sure matches, dashed for inferred ones', { skip }, async () => {
   await fresh(`${methods}/?file=file:ts/main.ts`, `document.querySelector('.card .row.flatrow')`);
   const dash = (name: string) =>
     b.eval<string>(
@@ -3540,7 +3558,7 @@ test('Arrows are static: solid for sure matches, dashed for best guesses', { ski
   assert.equal(styles.filter((x) => x !== 'solid').length, 1, String(styles));
 });
 
-test('Switching colour mode keeps every box, arrow and trail stop (and recolours them)', { skip }, async () => {
+test('Every file has its own colour: boxes, and the arrows into them', { skip }, async () => {
   await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.card .row.flatrow')`);
   await clickRow('items');
   await clickRow('bp');
@@ -3549,18 +3567,14 @@ test('Switching colour mode keeps every box, arrow and trail stop (and recolours
   );
   const colors = `[...document.querySelectorAll('.react-flow__node .card-head')].map(h => h.style.background)`;
   const strokes = `[...document.querySelectorAll('.react-flow__edge .react-flow__edge-path')].map(p => p.style.stroke)`;
-  const before = {
-    head: await b.eval<string[]>(colors),
-    stroke: await b.eval<string[]>(strokes),
-    trail: await b.eval<string[]>(stops),
-  };
-  await b.click('.colour-btn'); // -> a colour for every file
-  await b.waitFor(`document.querySelector('.colour-btn').dataset.mode === 'file'`);
-  assert.equal(await b.eval(`document.querySelectorAll('.react-flow__node').length`), 3, 'no box was lost');
-  assert.equal(await b.eval(`document.querySelectorAll('.react-flow__edge').length`), 2, 'no arrow was lost');
-  assert.deepEqual(await b.eval(stops), before.trail, 'the trail is untouched');
-  assert.notDeepEqual(await b.eval(colors), before.head, 'boxes were recoloured');
-  assert.notDeepEqual(await b.eval(strokes), before.stroke, 'arrows were recoloured');
+  const heads = await b.eval<string[]>(colors);
+  assert.equal(new Set(heads).size, 3, `three files, three colours: ${heads}`);
+  assert.equal(await b.eval(`document.querySelector('.colour-btn') === null`), true, 'no colour switch');
+  const arrows = await b.eval<string[]>(strokes);
+  assert.ok(
+    arrows.every((x) => x && x !== 'none'),
+    `every arrow has a colour: ${arrows}`,
+  );
 });
 
 test(
@@ -3625,22 +3639,16 @@ test('Saved state: two projects with the same folder name do not share progress'
   assert.ok((await b.eval<string>(pill)).includes('0 / 7'), 'the other "proj" starts from zero');
 });
 
-test('Saved state: colour mode follows you to other projects; filters belong to the project', { skip }, async () => {
+test('Saved state: filters belong to the project (they do not follow you to another one)', { skip }, async () => {
   await fresh(`${api}/`, `document.querySelector('.prog')`);
-  await b.click('.colour-btn'); // -> a colour for every file
   await b.click('.filters > button');
   await b.click('.chip', 'Python'); // hide Python files in THIS project's tree
   await sleep(500);
   await b.goto(`${ov}/`, `document.querySelector('.prog')`); // a different project
   assert.equal(
-    await b.eval(`document.querySelector('.colour-btn').dataset.mode`),
-    'file',
-    'the colour mode came along',
-  );
-  assert.equal(
     await b.eval(`document.querySelector('.filters > button').textContent.includes('(')`),
     false,
-    'but the Python filter did not',
+    'the Python filter did not come along',
   );
   await b.goto(`${api}/`, `document.querySelector('.prog')`); // back in the first one: its filter is still there
   assert.match(await b.eval<string>(`document.querySelector('.filters > button').textContent`), /\(1\)/);
@@ -3650,11 +3658,10 @@ test('Saved state: what older versions kept in the browser is imported once, not
   await b.goto(new URL('/__blank', ov).href, 'document.body');
   rmSync(HOME, { recursive: true, force: true });
   await b.eval(
-    `localStorage.clear(); localStorage.setItem('explored:overview', JSON.stringify(['file:js/app.js', 'file:js/util.js'])); localStorage.setItem('colorMode', 'file'); localStorage.setItem('start:overview', '1')`,
+    `localStorage.clear(); localStorage.setItem('explored:overview', JSON.stringify(['file:js/app.js', 'file:js/util.js'])); localStorage.setItem('start:overview', '1')`,
   );
   await b.goto(`${ov}/`, `document.querySelector('.prog')`);
   await b.waitFor(`${pill}.includes('2 / 7')`);
-  assert.equal(await b.eval(`document.querySelector('.colour-btn').dataset.mode`), 'file');
   assert.equal(
     await b.eval(`!!document.querySelector('.start')`),
     true,
@@ -3663,10 +3670,9 @@ test('Saved state: what older versions kept in the browser is imported once, not
   await sleep(500);
   const saved = (await (await fetch(`${ov}/state`)).json()) as any; // now it lives on the server
   assert.deepEqual(saved.project.explored.sort(), ['file:js/app.js', 'file:js/util.js']);
-  assert.equal(saved.global.colorMode, 'file');
 });
 
-test('Tidy up, Clear all and colours are emoji buttons whose tooltips say what they do', { skip }, async () => {
+test('Tidy up and Clear all are emoji buttons whose tooltips say what they do', { skip }, async () => {
   await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.canvas-bar .tidy')`);
   const info = (sel: string) =>
     b.eval<{ text: string; title: string; label: string }>(
@@ -3680,11 +3686,6 @@ test('Tidy up, Clear all and colours are emoji buttons whose tooltips say what t
   assert.equal(clear.text, '🧹');
   assert.equal(clear.title, 'Clear all');
   assert.equal(clear.label, 'Clear all');
-  // colours: one fixed tooltip; the mode is on data-mode
-  assert.equal((await info('.colour-btn')).text, '🎨');
-  assert.equal((await info('.colour-btn')).title, 'Change color');
-  await b.click('.colour-btn');
-  await b.waitFor(`document.querySelector('.colour-btn').dataset.mode === 'file'`);
   // no words left in the header buttons that used to have them
   assert.equal(
     await b.eval(
@@ -3798,7 +3799,16 @@ test(
       await b.goto(href, `document.querySelector('.tnode')`);
       await b.waitFor(`document.querySelector('.changes-panel .chg-table')`, 30000); // the request's changes open by themselves
       assert.equal(await b.eval(`document.title`), 'CodeMap · prapp PR #4');
-      assert.equal(await b.eval(`document.querySelector('.prog .pname').textContent`), '🌐 prapp · PR #4');
+      assert.equal(
+        await b.eval(`document.querySelector('.prog .pname').textContent`),
+        '🌐 prapp PR #4',
+        'the short name (as in the Welcome card), not the long address',
+      );
+      assert.match(
+        await b.eval<string>(`document.querySelector('.prog').title`),
+        /^prapp · PR #4/,
+        'the full address is in the hover text',
+      );
       assert.equal(
         await b.eval(`!!document.querySelector('.chg-base')`),
         false,
@@ -4823,16 +4833,28 @@ test(
 );
 
 test(
-  'Markdown and text files open in the code panel as plain text (no "what breaks" questions for a document), and settings files are not offered',
+  'Markdown opens in the code panel drawn (Preview) with a Raw switch; text files open as plain text; settings files are not offered',
   { skip },
   async () => {
     await fresh(`${docs}/?file=file:README.md`, `document.querySelector('.card')`);
     await b.click('.card button[title="Open the whole file"]');
+    await b.waitFor(`document.querySelector('.drawer .md-preview')`);
+    const h = await b.eval<string>(`document.querySelector('.drawer .md-preview h1').innerText`);
+    assert.equal(h, 'The docs project', 'the heading is drawn, without the # sign');
+    const html = await b.eval<string>(`document.querySelector('.drawer .md-preview').innerHTML`);
+    assert.match(html, /<em>markdown<\/em>/, 'italic is drawn');
+    assert.match(html, /<code>code span<\/code>/, 'a code span is drawn');
+    assert.equal((html.match(/<li>/g) ?? []).length, 2, 'the two bullets are a list');
+    assert.equal(await b.eval(`!!document.querySelector('.drawer .code')`), false, 'no line-number view in Preview');
+
+    await b.click('.drawer .md-seg button', 'Raw');
     await b.waitFor(`document.querySelector('.drawer .code .ln')`);
     const md = await b.eval<string>(`document.querySelector('.drawer .code').innerText`);
-    assert.match(md, /# The docs project/);
-    assert.match(md, /Some \*markdown\* text with a `code span`\./, 'shown as written, not drawn');
+    assert.match(md, /# The docs project/, 'Raw shows the text as written');
+    assert.match(md, /Some \*markdown\* text with a `code span`\./);
     assert.match(md, /- second point/);
+    await b.click('.drawer .md-seg button', 'Preview');
+    await b.waitFor(`document.querySelector('.drawer .md-preview')`);
     const questions = await b.eval<string>(
       `(document.querySelector('.drawer .dactions') || { innerText: '' }).innerText`,
     );
@@ -4845,6 +4867,38 @@ test(
       await b.eval<string>(`document.querySelector('.drawer .code').innerText`),
       /Call the printer person\./,
     );
+    assert.equal(
+      await b.eval(`!!document.querySelector('.drawer .md-seg')`),
+      false,
+      'a text file has no Preview switch',
+    );
+
+    // a real-world README: tables, numbered lists and quotes are drawn; raw HTML and images are not run or fetched; only web links are links
+    await fresh(`${docs}/?file=file:GUIDE.md`, `document.querySelector('.card')`);
+    await b.click('.card button[title="Open the whole file"]');
+    await b.waitFor(`document.querySelector('.drawer .md-preview table')`);
+    const cells = await b.eval<string[]>(
+      `[...document.querySelectorAll('.drawer .md-preview td, .drawer .md-preview th')].map(x => x.innerText.trim())`,
+    );
+    assert.deepEqual(cells, ['Command', 'What it does', 'blast', 'what breaks', 'dead', 'unused code']);
+    assert.equal(await b.eval(`document.querySelectorAll('.drawer .md-preview ol li').length`), 2, 'numbered list');
+    assert.equal(await b.eval(`!!document.querySelector('.drawer .md-preview blockquote')`), true, 'quote');
+    assert.equal(
+      await b.eval(`!!document.querySelector('.drawer .md-preview img, .drawer .md-preview script')`),
+      false,
+      'no image fetched, no script',
+    );
+    assert.match(
+      await b.eval<string>(`document.querySelector('.drawer .md-preview').innerText`),
+      /<script>alert\(1\)<\/script>/,
+      'raw HTML is shown as text',
+    );
+    const links = await b.eval<string[]>(
+      `[...document.querySelectorAll('.drawer .md-preview a')].map(a => a.getAttribute('href') + '|' + (a.getAttribute('target') || ''))`,
+    );
+    assert.ok(links.includes('https://example.com|_blank'), `web link opens in a new tab: ${links}`);
+    assert.ok(!links.some((l) => /javascript:/i.test(l)), 'a javascript: link is not a link');
+    assert.ok(links.includes('#|'), 'a relative link goes nowhere');
 
     // a settings file shows in the tree like any file, but its content is never fetched into the page
     await fresh(`${docs}/?file=file:config.yaml`, `document.querySelector('.card')`);
@@ -4852,5 +4906,214 @@ test(
     await b.waitFor(`document.querySelector('.drawer')`);
     await sleep(600);
     assert.doesNotMatch(await b.eval<string>(`document.querySelector('.drawer').innerText`), /not-for-the-code-panel/);
+  },
+);
+
+test(
+  'The fold button at the bottom right hides Notes, AI, Compare, Repo and Center all, shows them again, and remembers it',
+  { skip },
+  async () => {
+    await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+    const shown = (sel: string) =>
+      b.eval<boolean>(
+        `(() => { const e = document.querySelector('${sel}'); return !!e && e.getBoundingClientRect().width > 0; })()`,
+      );
+    const box = (sel: string) =>
+      b.eval<{ l: number; r: number; t: number; b: number }>(
+        `(() => { const r = document.querySelector('${sel}').getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; })()`,
+      );
+    for (const s of ['.dock', '.center-btn', '.dock-toggle']) assert.equal(await shown(s), true, `${s} is there`);
+    // layout: the fold button is bottom-right, the compass is to its left on the same row, the buttons stand above
+    const t = await box('.dock-toggle'),
+      c = await box('.center-btn'),
+      n = await box('.dock .tab-notes');
+    assert.ok(c.r <= t.l, 'Center all sits left of the fold button');
+    assert.ok(Math.abs(c.b - t.b) <= 2, 'on the same row');
+    assert.ok(n.r <= c.l, 'Notes sits left of Center all');
+    assert.ok(Math.abs(n.b - t.b) <= 2, 'on the same row too');
+    for (const s of ['.tab-ai', '.tab-changes', '.tab-open']) {
+      const x = await box(`.dock .${s.slice(1)}`);
+      assert.ok(Math.abs(x.r - t.r) <= 2 && x.b <= t.t, `${s} stands in the column above the fold button`);
+    }
+    assert.equal(await b.eval(`document.querySelector('.dock-toggle').title`), 'Hide these buttons');
+
+    await b.click('.dock-toggle');
+    await b.waitFor(`document.querySelector('main.dock-off')`);
+    assert.equal(await shown('.dock'), false, 'Notes, AI, Compare and Repo are hidden');
+    assert.equal(await shown('.center-btn'), false, 'Center all is hidden too');
+    assert.equal(await shown('.dock-toggle'), true, 'the fold button stays so they can come back');
+    assert.equal(await b.eval(`document.querySelector('.dock-toggle').title`), 'Show the buttons');
+
+    // remembered: the server has it, and a fresh page opens folded
+    await sleep(1200);
+    await b.goto(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+    assert.equal(await shown('.dock'), false, 'still folded after a reload');
+
+    await b.click('.dock-toggle');
+    await b.waitFor(`!document.querySelector('main.dock-off')`);
+    for (const s of ['.dock', '.center-btn']) assert.equal(await shown(s), true, `${s} is back`);
+    await sleep(1200);
+  },
+);
+
+test(
+  'The Welcome card ends part-way through the 2nd "Lots of files lean on these" row (faded): the rest scrolls, and it grows when a list above is opened',
+  { skip },
+  async () => {
+    await fresh(`${calls}/`, `document.querySelector('.start')`);
+    await sleep(400);
+    const m = () =>
+      b.eval<{
+        client: number;
+        scroll: number;
+        hubTop: number;
+        hubBottom: number;
+        repoBottom: number;
+        fade: boolean;
+      }>(`(() => {
+        const c = document.querySelector('.start'), h = document.querySelectorAll('.start .hub')[1], r = document.querySelector('.start .repo');
+        const cb = c.getBoundingClientRect();
+        return { client: c.clientHeight, scroll: c.scrollHeight, hubTop: h.getBoundingClientRect().top - cb.top, hubBottom: h.getBoundingClientRect().bottom - cb.top, repoBottom: r.getBoundingClientRect().bottom - cb.top, fade: c.classList.contains('more-below') };
+      })()`);
+    const a = await m();
+    assert.ok(a.hubTop < a.client - 10, 'the 2nd file row starts inside the card');
+    assert.ok(a.hubBottom > a.client, 'but it is cut off at the bottom (greyed by the fade)');
+    assert.ok(a.scroll > a.client + 100, 'the rest (more files, Link a repo...) scrolls');
+    assert.equal(a.fade, true, 'the fade shows while there is more below');
+
+    // opening the commands list above makes the card taller, so the same cut stays
+    await b.click('.start .more-btn', 'more');
+    await sleep(300);
+    const g = await m();
+    assert.ok(g.client > a.client, 'the card grew with the list');
+    assert.ok(g.hubBottom > g.client, 'still cut through the 2nd file row');
+
+    // scroll to the end: "Link a repo" is in view and the fade goes
+    await b.eval(`document.querySelector('.start').scrollTop = 99999`);
+    await sleep(300);
+    const e = await m();
+    assert.equal(e.fade, false, 'no fade at the end');
+    assert.ok(e.repoBottom <= e.client + 2, 'the "Link a repo" button is in view now');
+  },
+);
+
+test(
+  'Clicking a line lights it and the two boxes it joins (the other lines fade); clicking it again, or the background, puts it back',
+  { skip },
+  async () => {
+    await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.card .row.flatrow')`);
+    await clickRow('items');
+    await clickRow('bp');
+    await b.waitFor(
+      `document.querySelectorAll('.react-flow__node').length === 3 && document.querySelectorAll('.react-flow__edge').length === 2`,
+    );
+    await sleep(1500); // let the draw-in animation and the camera settle
+    // a real click on the line itself (not on a row): find a point on its path that nothing else covers
+    const spot = await b.eval<{ x: number; y: number; id: string; source: string; target: string } | null>(`(() => {
+      for (const g of document.querySelectorAll('.react-flow__edge')) {
+        const p = g.querySelector('path.react-flow__edge-path'), m = p.getScreenCTM(), len = p.getTotalLength();
+        for (let t = 0.2; t < 0.9; t += 0.05) {
+          const q = p.getPointAtLength(len * t), x = m.a * q.x + m.c * q.y + m.e, y = m.b * q.x + m.d * q.y + m.f;
+          if (g.contains(document.elementFromPoint(x, y))) return { x, y, id: g.getAttribute('data-id'), source: g.dataset.source || '', target: g.dataset.target || '' };
+        }
+      }
+      return null;
+    })()`);
+    assert.ok(spot, 'there is a spot on a line that can be clicked');
+    const press = async (x: number, y: number) => {
+      await b.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+      await b.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+      await b.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+    };
+    await press(spot.x, spot.y);
+    await b.waitFor(`document.querySelectorAll('.react-flow__node.peek').length === 2`);
+    const lit = await b.eval<number[]>(
+      `[...document.querySelectorAll('.react-flow__edge-path')].map(p => Number(getComputedStyle(p).opacity))`,
+    );
+    assert.equal(lit.filter((o) => o === 1).length, 1, `one line lit: ${lit}`);
+    assert.equal(lit.filter((o) => o < 0.5).length, 1, `the other fades: ${lit}`);
+    const thick = await b.eval<number>(
+      `Math.max(...[...document.querySelectorAll('.react-flow__edge-path')].map(p => parseFloat(p.style.strokeWidth) || 0))`,
+    );
+    assert.ok(thick >= 4, 'the clicked line is thicker');
+
+    await press(spot.x, spot.y); // again: back to normal
+    await b.waitFor(`document.querySelectorAll('.react-flow__node.peek').length === 0`);
+    // a click on a box header must still work (the line's click area sits behind the boxes)
+    assert.equal(await b.eval(`document.querySelectorAll('.react-flow__node').length`), 3);
+
+    await press(spot.x, spot.y);
+    await b.waitFor(`document.querySelectorAll('.react-flow__node.peek').length === 2`);
+    await b.eval(`document.querySelector('.react-flow__pane').click()`); // the background
+    await b.waitFor(`document.querySelectorAll('.react-flow__node.peek').length === 0`);
+  },
+);
+
+test(
+  'Center all and the other round buttons stay visible with the code panel open, and with the Notes panel too',
+  { skip },
+  async () => {
+    await fresh(`${calls}/?file=file:a.py`, `document.querySelector('.card')`);
+    const seen = (sel: string) =>
+      b.eval<boolean>(
+        `(() => { const e = document.querySelector('${sel}'); if (!e) return false; const r = e.getBoundingClientRect(); if (!r.width) return false; const t = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!t && (t === e || e.contains(t)); })()`,
+      );
+    const all = async (when: string) => {
+      for (const s of ['.center-btn', '.dock-toggle', '.dock .tab-notes', '.dock .tab-ai'])
+        assert.equal(await seen(s), true, `${s} is in view and not covered (${when})`);
+      const g = await b.eval<{ n: number; c: number }>(
+        `(() => ({ n: document.querySelector('.dock .tab-notes').getBoundingClientRect().right, c: document.querySelector('.center-btn').getBoundingClientRect().left }))()`,
+      );
+      assert.ok(g.n <= g.c, `Notes sits left of Center all (${when})`);
+    };
+    await all('no panel');
+    await b.click('.card button[title="Open the whole file"]');
+    await b.waitFor(`document.querySelector('.drawer .code .ln')`);
+    await sleep(500);
+    await all('code panel only');
+    await b.click('.dock button.tab-notes');
+    await b.waitFor(`document.querySelector('.notes-panel')`);
+    await sleep(500);
+    await all('code panel and Notes');
+  },
+);
+
+test(
+  'Tidy up fits the boxes clear of the round buttons (the strip at the right), also in a narrow window where the boxes fill the width',
+  { skip },
+  async () => {
+    await b.send('Emulation.setDeviceMetricsOverride', {
+      width: 640,
+      height: 760,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    try {
+      await fresh(`${prefix}/?file=file:py/main.py`, `document.querySelector('.card .row.flatrow')`);
+      await clickRow('items');
+      await clickRow('bp');
+      await b.waitFor(`document.querySelectorAll('.react-flow__node').length === 3`);
+      await b.click('.canvas-bar .tidy');
+      await sleep(1800); // the boxes slide, then the camera fits them
+      const m = await b.eval<{ right: number; view: number; hits: string[] }>(`(() => {
+        const R = (e) => e.getBoundingClientRect();
+        const btns = [...document.querySelectorAll('.dock button, .center-btn, .dock-toggle')];
+        const hits = [];
+        let right = 0;
+        for (const n of document.querySelectorAll('.react-flow__node')) {
+          const a = R(n);
+          right = Math.max(right, a.right);
+          for (const x of btns) { const c = R(x); if (a.left < c.right && c.left < a.right && a.top < c.bottom && c.top < a.bottom) hits.push(n.dataset.id + ' / ' + (x.className || x.getAttribute('aria-label'))); }
+        }
+        return { right, view: R(document.querySelector('.react-flow')).right, hits };
+      })()`);
+      assert.deepEqual(m.hits, [], 'no box sits under a round button');
+      assert.ok(
+        m.right <= m.view - 70,
+        `the boxes stop short of the button strip: right edge ${m.right}, window ${m.view}`,
+      );
+    } finally {
+      await b.send('Emulation.clearDeviceMetricsOverride');
+    }
   },
 );

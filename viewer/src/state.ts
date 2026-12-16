@@ -4,9 +4,8 @@
  * with the same folder name shared it. Loaded once before the page renders; changes are sent back a moment later.
  */
 export interface GlobalPrefs {
-  colorMode?: 'type' | 'file';
-  density?: 'cozy' | 'compact';
   bar?: boolean;
+  dockHidden?: boolean;
 }
 import type { SavedCanvas } from '../../src/shared/canvas.js';
 import type { SavedCodeTabs, SavedNotes } from '../../src/state.js';
@@ -109,11 +108,7 @@ function importLegacy(root: string | undefined) {
   }
   if (!Object.keys(cache.global).length) {
     const patch: GlobalPrefs = {};
-    const c = read('colorMode'),
-      d = read('density'),
-      b = read('bar');
-    if (c === 'type' || c === 'file') patch.colorMode = c;
-    if (d === 'cozy' || d === 'compact') patch.density = d;
+    const b = read('bar');
     if (b === '0' || b === '1') patch.bar = b === '1';
     if (Object.keys(patch).length) setGlobal(patch);
   }

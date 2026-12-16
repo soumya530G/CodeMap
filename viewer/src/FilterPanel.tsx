@@ -37,19 +37,7 @@ function resetTab(f: Filters, tab: Tab): Filters {
   return { ...f, ...reset };
 }
 
-export function FilterPanel({
-  tab,
-  idx,
-  set,
-  density,
-  setDensity,
-}: {
-  tab: Tab;
-  idx: Index;
-  set: (f: Filters) => void;
-  density: 'cozy' | 'compact';
-  setDensity: (d: 'cozy' | 'compact') => void;
-}) {
+export function FilterPanel({ tab, idx, set }: { tab: Tab; idx: Index; set: (f: Filters) => void }) {
   const f = useContext(FiltersContext);
   const [open, setOpen] = useState(false);
   const n = activeCount(f, tab);
@@ -193,11 +181,6 @@ export function FilterPanel({
             <input type="checkbox" checked={f.showTests} onChange={() => set({ ...f, showTests: !f.showTests })} /> Test
             files <small>(hidden by default)</small>
           </label>
-          <h4>Text size</h4>
-          <div className="chips">
-            <Chip on={density === 'cozy'} label="Cozy: bigger" onClick={() => setDensity('cozy')} />
-            <Chip on={density === 'compact'} label="Compact: more on screen" onClick={() => setDensity('compact')} />
-          </div>
           {n > 0 && (
             <button className="reset" onClick={() => set(resetTab(f, tab))}>
               Reset all

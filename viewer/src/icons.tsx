@@ -30,6 +30,13 @@ export const SyncIcon = () => (
   </svg>
 );
 /** A compass: "bring my blocks back to the middle". */
+/** Fold the round buttons away (chevron down) / bring them back (chevron up). */
+export const FoldIcon = ({ up }: { up?: boolean }) => (
+  <svg {...base} width="22" height="22" strokeWidth={2.6}>
+    <path d={up ? 'm6 15 6-6 6 6' : 'm6 9 6 6 6-6'} />
+  </svg>
+);
+
 export const CenterIcon = () => (
   <svg {...base} width="22" height="22" strokeWidth={2.2}>
     <circle cx="12" cy="12" r="9.5" />

@@ -3,7 +3,6 @@ import { Handle, Position, useEdges, useUpdateNodeInternals, type NodeProps, typ
 import { ChangesContext } from './changes';
 import { colorOf, type GEdge, type GNode, type Index } from './data';
 import { FiltersContext } from './filters';
-import { ColorModeContext } from './colormode';
 import { DebugPanel } from './DebugPanel';
 import type { CodeInfo } from './CodeDrawer';
 import { buildRows, type Row } from './rows';
@@ -70,8 +69,8 @@ function rowTip(r: Row, t?: GNode): string | undefined {
       r.samePkg ? 'Defined in another file of the same Go package, so no import is needed.' : '',
       r.heuristic
         ? r.samePkg
-          ? 'Best guess: this file also declares its own name like this, so it might be a different one.'
-          : 'Best guess: found through a re-export or wildcard, or by reading how a variable was created.'
+          ? 'Inferred: this file also declares its own name like this, so it might be a different one.'
+          : 'Inferred: found through a re-export or wildcard, or from how a variable was created (a call like w = Widget(), not a written type), so it is likely, not proven.'
         : '',
       r.lines.length > 1 ? `Used on lines ${r.lines.slice(0, 30).join(', ')}${r.lines.length > 30 ? '…' : ''}` : '',
     ]
@@ -83,7 +82,6 @@ function rowTip(r: Row, t?: GNode): string | undefined {
 export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
   const { idx, fileId, onOpen, onOpenImporter, onClose, onExpand, onCode, onPeek, onBlast, highlightSym } = data;
   const filters = useContext(FiltersContext);
-  useContext(ColorModeContext); // re-render when the colour mode changes (colours are read via colorOf)
   const file = idx.byId.get(fileId)!;
   const [showDefs, setShowDefs] = useState(!!highlightSym);
   const [pkgOpen, setPkgOpen] = useState(false); // the 📦 Packages list: folded until you ask
@@ -209,7 +207,7 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
         <span className="name">{r.label}</span>
         {tag && <span className={`tag k-${tag}`}>{tag}</span>}
         {children}
-        {r.heuristic && <span className="guess">best guess</span>}
+        {r.heuristic && <span className="guess">inferred</span>}
       </span>
     );
   };
@@ -390,22 +388,22 @@ export function FileCard({ id, data }: NodeProps<Node<CardData>>) {
               {visibleRows.length > FIRST_VIEW && (
                 <div className="more" onClick={() => setFlatAll((v) => !v)}>
                   {flatAll ? 'show fewer' : `+ show ${visibleRows.length - shown.length} more`}
+                  {/* rows that are folded away keep a (hidden) handle on this line, so their arrows start HERE (where you can see them go) */}
+                  <span className="park">
+                    {visibleRows
+                      .filter((r) => !shownKeys.has(r.key) && idx.byId.get(r.targetId)?.kind === 'file')
+                      .map((r) => (
+                        <Handle
+                          key={r.key}
+                          id={`s:${r.key}`}
+                          type="source"
+                          position={Position.Right}
+                          style={{ opacity: 0 }}
+                        />
+                      ))}
+                  </span>
                 </div>
               )}
-              {/* rows that are folded away keep a (hidden) handle here so their edges stay attached */}
-              <span className="park">
-                {visibleRows
-                  .filter((r) => !shownKeys.has(r.key) && idx.byId.get(r.targetId)?.kind === 'file')
-                  .map((r) => (
-                    <Handle
-                      key={r.key}
-                      id={`s:${r.key}`}
-                      type="source"
-                      position={Position.Right}
-                      style={{ opacity: 0 }}
-                    />
-                  ))}
-              </span>
             </div>
           );
         })()}

@@ -1,7 +1,7 @@
 import type { SyntaxNode } from '../parser.js';
-import type { FileFacts, RawDef, RawSelfCall } from '../types.js';
+import type { FileFacts, RawDef, RawSelfCall, RawTypedParam } from '../types.js';
 import { collectSelfRefs, collectUsage } from './usage.js';
-import { InstanceCollector, collectMembers } from './members.js';
+import { InstanceCollector, collectMembers, typedParam } from './members.js';
 
 const str = (n: SyntaxNode | null) => n?.text.replace(/^['"`]|['"`]$/g, '') ?? '';
 
@@ -140,6 +140,7 @@ export function extractJs(root: SyntaxNode, withMembers = true): FileFacts {
   if (!withMembers) return f;
   // typed variables (const w = new Widget(); (w: Widget) => ...) and ident.member accesses, for method-call resolution
   const inst = new InstanceCollector();
+  const typed: RawTypedParam[] = [];
   for (const d of root.descendantsOfType('variable_declarator')) {
     const name = d.childForFieldName('name'),
       val = d.childForFieldName('value');
@@ -152,9 +153,20 @@ export function extractJs(root: SyntaxNode, withMembers = true): FileFacts {
     // TypeScript: (w: Widget)
     const pat = p.childForFieldName('pattern'),
       ty = p.childForFieldName('type')?.namedChildren[0];
-    if (pat?.type === 'identifier' && ty?.type === 'type_identifier') inst.add(pat.text, ty.text);
+    if (pat?.type === 'identifier' && ty?.type === 'type_identifier') {
+      inst.add(pat.text, ty.text);
+      const tp = typedParam(p, pat.text, ty.text, [
+        'function_declaration',
+        'function_expression',
+        'generator_function_declaration',
+        'arrow_function',
+        'method_definition',
+      ]);
+      if (tp) typed.push(tp);
+    }
   }
   f.instances = inst.result();
+  f.typedParams = typed;
   const idents = new Set([...f.imports.flatMap((i) => i.locals ?? []), ...f.instances.map((i) => i.v)]);
   f.members = collectMembers(root, idents, 'member_expression', 'object', 'property');
   const DECL_PARENTS = new Set([

@@ -151,6 +151,16 @@ test('read_code also reads Markdown and text files, and refuses settings files',
   assert.doesNotMatch(yaml.text, /not-for-the-code-panel/);
 });
 
+test('a link that was read from how the code is written is tagged [inferred], and a sure one is not', async () => {
+  const c = await connect('methods');
+  const guess = await call(c, 'who_uses', { thing: 'sym:ts/lib.ts#Widget.run' });
+  assert.match(guess.text, /main\.ts[^\n]*\[inferred\]/, 'w.run() with w = new Widget()');
+  assert.doesNotMatch(guess.text, /best guess/);
+  const sure = await call(c, 'who_uses', { thing: 'sym:ts/lib.ts#Widget.make' });
+  assert.match(sure.text, /main\.ts/);
+  assert.doesNotMatch(sure.text, /\[inferred\]/, 'Widget.make() is a sure link');
+});
+
 test('long answers are cut with a note ("… and N more"), so they fit an assistant\'s memory', async () => {
   const c = await connect('fan');
   const b = await call(c, 'blast_radius', { thing: 'm01.py' });

@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Overview } from './overview';
 import { COMMANDS } from './ask';
 import { CmdIcon } from './CmdIcon';
 
+const PEEK = 30; // px of the next button left showing under the fade, so it is clear there is more below
 const SHOWN = 2; // each list shows this many, then "+ N more"
 
 const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
@@ -15,9 +16,6 @@ export function StartPanel({
   onOpenFile,
   onApi,
   onClose,
-  explored,
-  total,
-  onReset,
   onCommand,
   onAi,
   onOpenRepo,
@@ -31,9 +29,6 @@ export function StartPanel({
   onAi: () => void;
   onOpenRepo: () => void;
   onDiff: () => void;
-  explored: number;
-  total: number;
-  onReset: () => void;
 }) {
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -52,9 +47,27 @@ export function StartPanel({
         {more[k] ? 'show fewer' : `+ ${n - SHOWN} more`}
       </button>
     );
+  // The card ends part-way through the 2nd file of "Lots of files lean on these" (faded); the rest scrolls. Measured, because the sections vary in height.
+  const card = useRef<HTMLElement>(null);
+  const rest = useRef<HTMLDivElement>(null);
+  const [moreBelow, setMoreBelow] = useState(false);
+  const fit = useCallback(() => {
+    const el = card.current,
+      mark = el?.querySelectorAll<HTMLElement>('.hub')[1] ?? rest.current; // the 2nd "lots of files lean on these" row, else just above "Link a repo"
+    if (!el || !mark) return;
+    const cut = mark.offsetTop; // from the card's inner top edge, whatever the scroll position
+    if (cut > 200) el.style.setProperty('--cut', `${cut + PEEK + el.offsetHeight - el.clientHeight}px`); // + a peek of the next button, + the card's borders
+    setMoreBelow(el.scrollTop + el.clientHeight < el.scrollHeight - 2);
+  }, []);
+  useLayoutEffect(fit, [fit, more, o]);
+  useEffect(() => {
+    window.addEventListener('resize', fit);
+    document.fonts?.ready.then(fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [fit]);
   const mostly = o.languages.slice(0, 3).map((l) => l.name);
   return (
-    <aside className="start" aria-label="Start here">
+    <aside ref={card} className={`start ${moreBelow ? 'more-below' : ''}`} aria-label="Start here" onScroll={fit}>
       <button className="start-x" onClick={onClose} title="Close (you can bring this back with the 🏠 Home button)">
         ✕
       </button>
@@ -71,25 +84,6 @@ export function StartPanel({
           {plural(o.codeFiles, 'code file')} in {plural(o.folders, 'folder')}
           {mostly.length ? <> · mostly {nice(mostly)}</> : null}.
         </p>
-      )}
-
-      {total > 0 && (
-        <div className="start-prog">
-          <span className="bar">
-            <i style={{ width: `${(100 * explored) / total}%` }} />
-          </span>
-          <span>
-            🌱
-            {explored > 0 && (
-              <>
-                {' '}
-                <button className="linklike" onClick={onReset}>
-                  start over
-                </button>
-              </>
-            )}
-          </span>
-        </div>
       )}
 
       {o.starts.length > 0 && (
@@ -114,23 +108,6 @@ export function StartPanel({
             ))}
           </div>
           {moreBtn('starts', o.starts.length)}
-        </>
-      )}
-
-      {o.hubs.length > 0 && (
-        <>
-          <h3>Lots of files lean on these</h3>
-          <div className="start-list">
-            {some(o.hubs, 'hubs').map((h) => (
-              <button key={h.id} className="start-btn hub" onClick={() => onOpenFile(h.id)} title={`Open ${h.path}`}>
-                <span className="what">
-                  <b>{h.path}</b>
-                </span>
-                <span className="badge">used by {plural(h.usedBy, 'file')}</span>
-              </button>
-            ))}
-          </div>
-          {moreBtn('hubs', o.hubs.length)}
         </>
       )}
 
@@ -160,6 +137,24 @@ export function StartPanel({
       </div>
       {moreBtn('cmds', COMMANDS.length)}
 
+      {o.hubs.length > 0 && (
+        <>
+          <h3>Lots of files lean on these</h3>
+          <div className="start-list">
+            {some(o.hubs, 'hubs').map((h) => (
+              <button key={h.id} className="start-btn hub" onClick={() => onOpenFile(h.id)} title={`Open ${h.path}`}>
+                <span className="what">
+                  <b>{h.path}</b>
+                </span>
+                <span className="badge">used by {plural(h.usedBy, 'file')}</span>
+              </button>
+            ))}
+          </div>
+          {moreBtn('hubs', o.hubs.length)}
+        </>
+      )}
+
+      <div ref={rest} className="start-rest" />
       <button className="start-btn repo" onClick={onOpenRepo}>
         <span className="go">
           <CmdIcon word="git" />

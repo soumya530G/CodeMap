@@ -104,6 +104,52 @@ export function tidyLayout(
     }
     baseLane += lane + 1;
   }
+  // --- clear lines: a line must not run behind a box that is not one of its two ends (it reads as if that box were connected).
+  // A line is taken as straight from the right edge of its source to the left edge of its target (at the boxes' middle height); a box in a
+  // column between them that it crosses is moved just above or below it (whichever is nearer), then the column is stacked again so boxes
+  // do not overlap. A few passes; boxes only ever move up or down, so the columns stay where they are.
+  const W = opts.colWidth,
+    MARGIN = 18;
+  for (let pass = 0; pass < 8; pass++) {
+    let moved = false;
+    for (const [s, targets] of out)
+      for (const t of targets) {
+        if (dropped.has(`${s}>${t}`)) continue;
+        const ps = pos.get(s)!,
+          pt = pos.get(t)!;
+        const x1 = ps.x + W,
+          x2 = pt.x;
+        if (x2 - x1 < 1) continue; // same column (or backwards): nothing sits between them
+        const y1 = ps.y + height.get(s)! / 2,
+          y2 = pt.y + height.get(t)! / 2;
+        const yAt = (x: number) => y1 + ((y2 - y1) * (x - x1)) / (x2 - x1);
+        for (const id of ids) {
+          if (id === s || id === t) continue;
+          const p = pos.get(id)!;
+          if (p.x < x1 - 1 || p.x + W > x2 + 1) continue; // only boxes that stand between the two ends
+          const hb = height.get(id)!;
+          const lo = Math.min(yAt(p.x), yAt(p.x + W)),
+            hi = Math.max(yAt(p.x), yAt(p.x + W));
+          if (hi < p.y - MARGIN || lo > p.y + hb + MARGIN) continue; // the line passes clear of it
+          const up = lo - MARGIN - hb,
+            down = hi + MARGIN;
+          p.y = Math.abs(up - p.y) <= Math.abs(down - p.y) ? up : down;
+          moved = true;
+        }
+      }
+    if (!moved) break;
+    const byX = new Map<number, string[]>();
+    for (const id of ids) (byX.get(pos.get(id)!.x) ?? byX.set(pos.get(id)!.x, []).get(pos.get(id)!.x)!).push(id);
+    for (const col of byX.values()) {
+      col.sort((a, b) => pos.get(a)!.y - pos.get(b)!.y || order.get(a)! - order.get(b)!);
+      let bottom = -Infinity;
+      for (const id of col) {
+        const p = pos.get(id)!;
+        if (p.y < bottom + opts.gapY) p.y = bottom + opts.gapY;
+        bottom = p.y + height.get(id)!;
+      }
+    }
+  }
   // shift so the whole thing starts at y = 0
   const top = Math.min(...[...pos.values()].map((p) => p.y));
   if (isFinite(top)) for (const p of pos.values()) p.y -= top;

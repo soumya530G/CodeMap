@@ -4,7 +4,8 @@ import type { SavedNotes } from '../../src/state.js';
 import notesImg from './icons-img/notes.png';
 import binImg from './icons-img/bin.png';
 import { flush } from './state';
-import { renderMarkdown, notesToMarkdown } from '../../src/shared/markdown.js';
+import { notesToMarkdown } from '../../src/shared/markdown.js';
+import { renderNotePreview } from './mdpreview';
 
 export const MAX_PAGES = 20;
 const MIN_W = 280;
@@ -62,7 +63,7 @@ export function NotesPanel({
   const aside = useRef<HTMLElement>(null);
   const visible = notes.pages.filter((p) => !p.closed);
   const page = visible.find((p) => p.id === notes.active) ?? visible[0]; // undefined: every page is closed
-  const html = useMemo(() => (preview && page ? renderMarkdown(page.text) : ''), [preview, page?.text]);
+  const html = useMemo(() => (preview && page ? renderNotePreview(page.text) : ''), [preview, page?.text]);
 
   // a click anywhere else closes the Pages list and the Export menu (the list's own button and the list itself do not count)
   useEffect(() => {
@@ -446,7 +447,7 @@ export function NotesPanel({
           </div>
         ) : preview ? (
           <div
-            className="notes-body notes-rendered"
+            className="notes-body notes-rendered md-preview"
             onClick={clickRef}
             dangerouslySetInnerHTML={{ __html: html || '<p class="muted">Nothing here yet.</p>' }}
           />

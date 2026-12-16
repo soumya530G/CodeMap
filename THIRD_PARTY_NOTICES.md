@@ -105,7 +105,7 @@ CodeMap bundles or depends on the following packages (production dependencies, i
 | zod-to-json-schema@3.25.2 | ISC | https://github.com/StefanTerdell/zod-to-json-schema |
 | zod@4.6.7 | MIT | https://github.com/colinhacks/zod |
 
-The viewer additionally bundles @xyflow/react, d3-hierarchy and React (all MIT) via Vite; they are development dependencies at install time but their code ships in `viewer/dist`.
+The viewer additionally bundles @xyflow/react, d3-hierarchy, markdown-it (with mdurl, uc.micro and linkify-it) and React (all MIT, and entities, BSD-2-Clause) via Vite; they are development dependencies at install time but their code ships in `viewer/dist`.
 
 ## Icons
 

@@ -6,12 +6,29 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ### Added
 
-- **Markdown and text files open in the code panel** (`.md`, `.markdown`, `.txt`), as plain text with line numbers, and the MCP `read_code` tool reads them too. Before, they showed in the Tree but could not be opened. Settings files (`.toml`, `.yaml`, `.json`, `.env`) stay closed on purpose.
+- **Click a line** between two boxes to light it and the two boxes it joins; the other lines fade. Click it again, or the background, to put it back.
+- **Markdown and text files open in the code panel** (`.md`, `.markdown`, `.txt`), and the MCP `read_code` tool reads them too. Markdown opens drawn (tables, lists, quotes and code included; images and raw HTML are not shown or run), with a Preview / Raw switch; text files open as plain text. Before, they showed in the Tree but could not be opened. Settings files (`.toml`, `.yaml`, `.json`, `.env`) stay closed on purpose.
+- A chevron button in the bottom-right corner folds away the round buttons (Notes, AI, Compare changes, Link a repo, Center all) and brings them back; the choice is remembered. Center all and Notes now sit in a row to the left of that button.
 
 ### Changed
 
+- The command line and the AI (MCP) answers now say `[inferred]` instead of `[best guess]`, matching the page.
+- **Notes** preview now draws Markdown the same way as the code panel does, so tables, numbered lists and quotes work in notes too (`[[file:line]]` links and checklists still work).
+- **Tidy up** (and **open all**) now keep every line clear of boxes that are not its ends, so a line no longer seems to connect to a box it merely passes behind.
+- A variable whose type is _written_ (`def f(store: NoteStore)`, `(w: Widget) =>`) now gives **sure** (solid) links inside that function. Links read from how a variable was created (`w = Widget()`) are called **inferred** (they were "best guess") in the page.
+- Arrows from rows folded away under "+ show N more" now start at that line, instead of a corner of the list.
+- For a linked repository, the progress pill in the top bar shows the repo's own name (the same one as in the Welcome card) instead of the long `github.com/owner/repo` address, which was cut off. The full address is still in the hover text.
+- Every file now always has its own colour (Tree, boxes, arrows, API page): the 🎨 colour button is gone. The text size is always the bigger one: the Cozy / Compact choice is gone from the Filters.
+- **Used by** is now on by default in the Filters (each box lists the files that use it). Projects that saved their filters before this get it on too; untick it to turn it off.
+- The Welcome card is shorter: it ends part-way through the second file of "Lots of files lean on these" (faded), and the rest (more files, Link a repo, Compare changes, Plug in AI) is a scroll away.
 - The command-line help is coloured on a terminal (bold titles, cyan commands and flags). It stays plain when piped, and `NO_COLOR` turns it off.
-- The Welcome card's progress line no longer repeats "You've opened N of M code files": the bar and **start over** remain.
+- The Welcome card no longer has a progress line (the bar, the "You've opened N of M code files" sentence and **start over**). Progress still shows in the header.
+
+### Fixed
+
+- **Tidy up** and **open all** now leave room for the round buttons at the bottom right, so boxes no longer end up under them in a narrow window.
+- **Center all** was hidden behind the code panel (and behind the Notes panel) when either was open.
+- For a linked repository, the Tree's root folder now carries the repository's name instead of the cache folder's name (`tree`).
 
 ## [0.3.0] - 2026-12-15
 

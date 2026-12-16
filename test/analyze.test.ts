@@ -305,3 +305,19 @@ test('kinds: Go types are told apart (struct / interface / other), and the rest 
   assert.equal(kind('sym:ts/lib.ts#Widget'), 'class');
   assert.equal(kind('sym:py/pkg/svc.py#Service.start'), 'method');
 });
+
+test('a variable whose type is written in an annotation is a sure link inside that function only; the same name elsewhere stays a guess', async () => {
+  const g = await analyze('test/fixtures/typedparam');
+  const e = (from: string, to: string) => g.edges.find((x) => x.kind === 'uses' && x.from === from && x.to === to);
+  // Python: `def add(store: NoteStore)` -> store.create() is sure; `def read(store, key)` has no annotation -> store.get() is a guess
+  assert.equal(e('file:routes.py', 'sym:store.py#NoteStore.create')?.confidence, 'exact', 'store: NoteStore, in add()');
+  assert.deepEqual(e('file:routes.py', 'sym:store.py#NoteStore.create')!.lines, [5]);
+  assert.equal(
+    e('file:routes.py', 'sym:store.py#NoteStore.get')?.confidence,
+    'heuristic',
+    'an untyped `store` in read()',
+  );
+  // TypeScript: `show(w: Widget)` is sure, `other(w)` is a guess
+  assert.equal(e('file:ui.ts', 'sym:widget.ts#Widget.render')?.confidence, 'exact', 'w: Widget, in show()');
+  assert.equal(e('file:ui.ts', 'sym:widget.ts#Widget.dispose')?.confidence, 'heuristic', 'an untyped `w` in other()');
+});

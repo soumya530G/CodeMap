@@ -4,6 +4,8 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
 ### Added
 
 - **Click a line** between two boxes to light it and the two boxes it joins; the other lines fade. Click it again, or the background, to put it back.

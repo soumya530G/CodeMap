@@ -550,6 +550,8 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
           if (imp.locals![i]) binds.set(imp.locals![i], { imp, name: nm });
         });
     const instOf = new Map((fx.instances ?? []).map((i) => [i.v, i]));
+    const typedOf = new Map<string, NonNullable<typeof fx.typedParams>>(); // variable -> the functions where its type is written in an annotation
+    for (const tp of fx.typedParams ?? []) (typedOf.get(tp.v) ?? typedOf.set(tp.v, []).get(tp.v)!).push(tp);
     const emit = (to: string, line: number, member: string, exact: boolean) =>
       addEdge({ from: fileId(f), to, kind: 'uses', confidence: exact ? 'exact' : 'heuristic', names: [member] }, line);
 
@@ -572,6 +574,21 @@ export async function analyze(rootArg: string, opts: Options = {}): Promise<Grap
           }
         }
         continue;
+      }
+      // ---- exact: the variable's type is written (`store: NoteStore`) and the call is inside that very function
+      const written = lang === 'go' ? undefined : typedOf.get(m.ident)?.find((p) => m.line >= p.from && m.line <= p.to);
+      if (written) {
+        const wb = binds.get(written.cls);
+        let found = false;
+        if (wb && wb.name !== 'default' && wb.name !== '*')
+          for (const t of res(wb.imp).files) {
+            const cls = findDef(t, wb.name);
+            if (cls && nodes.get(cls.id)?.symKind === 'class' && nodes.has(`${cls.id}.${m.member}`)) {
+              emit(`${cls.id}.${m.member}`, m.line, m.member, !cls.heuristic);
+              found = true;
+            }
+          }
+        if (found) continue;
       }
       const inst = instOf.get(m.ident);
       if (!inst) continue;

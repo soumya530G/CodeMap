@@ -74,38 +74,7 @@ export const LANG_NAMES: Record<string, string> = {
   other: 'Other files',
 };
 
-export type ColorMode = 'type' | 'file';
-let mode: ColorMode = 'type';
-export const setColorMode = (m: ColorMode) => {
-  mode = m;
-};
-
-// Known file types get a fixed, recognisable colour; any other extension gets a stable generated one.
-const EXT_COLOR: Record<string, string> = {
-  py: '#3b82f6',
-  go: '#06b6d4',
-  js: '#eab308',
-  jsx: '#f59e0b',
-  mjs: '#eab308',
-  cjs: '#eab308',
-  ts: '#6366f1',
-  tsx: '#8b5cf6',
-  html: '#f97316',
-  htm: '#f97316',
-  css: '#ec4899',
-  json: '#84cc16',
-  md: '#14b8a6',
-  yaml: '#ef4444',
-  yml: '#ef4444',
-  sh: '#22c55e',
-  sql: '#a855f7',
-  txt: '#78716c',
-  mod: '#0891b2',
-  sum: '#0e7490',
-  svg: '#d946ef',
-  png: '#d946ef',
-  jpg: '#d946ef',
-};
+// Every file gets its own colour, the same one wherever it shows up (boxes, arrows, the Tree, the API page).
 function hash(s: string) {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) {
@@ -120,9 +89,7 @@ export const colorOf = (n: GNode) => {
   if (n.kind === 'dir') return '#10b981';
   if (n.kind === 'external') return '#94a3b8';
   const file = n.kind === 'symbol' ? `file:${n.path}` : n.id;
-  if (mode === 'file') return hsl(file);
-  const ext = (n.path ?? n.name).split('.').pop()!.toLowerCase();
-  return EXT_COLOR[ext] ?? hsl(ext);
+  return hsl(file);
 };
 
 export interface Index {

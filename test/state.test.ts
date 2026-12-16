@@ -45,14 +45,14 @@ test('state starts empty, saves what you send, and merges later patches', async 
     assert.deepEqual(first.project, {});
     assert.equal(first.meta.root, 'app');
     assert.equal(
-      (await put(s.url, { global: { colorMode: 'file' }, project: { explored: ['file:a.py'], startDismissed: true } }))
+      (await put(s.url, { global: { dockHidden: true }, project: { explored: ['file:a.py'], startDismissed: true } }))
         .status,
       200,
     );
     assert.equal((await put(s.url, { project: { filters: { hideLangs: ['css'], treeText: 'src' } } })).status, 200);
     assert.equal((await put(s.url, { project: { filters: { showStd: true } } })).status, 200); // filters merge by key
     const now = await get(s.url);
-    assert.equal(now.global.colorMode, 'file');
+    assert.equal(now.global.dockHidden, true);
     assert.deepEqual(now.project.explored, ['file:a.py']);
     assert.equal(now.project.startDismissed, true);
     assert.deepEqual(now.project.filters, { hideLangs: ['css'], treeText: 'src', showStd: true });
@@ -83,8 +83,8 @@ test('the other motivating bug: two projects with the same folder name keep sepa
     assert.deepEqual((await get(y.url)).project, {}, 'the right-hand "app" has not been touched');
     assert.deepEqual((await get(x.url)).project.explored, ['file:from-left.py']);
     // preferences that follow you are shared between projects
-    await put(x.url, { global: { density: 'compact' } });
-    assert.equal((await get(y.url)).global.density, 'compact');
+    await put(x.url, { global: { dockHidden: true } });
+    assert.equal((await get(y.url)).global.dockHidden, true);
   } finally {
     x.server.close();
     y.server.close();
@@ -127,9 +127,8 @@ test('bad input is refused with a clear message and changes nothing', async () =
   try {
     await put(s.url, { project: { explored: ['file:keep.py'] } });
     for (const [body, msg] of [
-      [{ global: { colorMode: 'neon' } }, /colorMode/],
-      [{ global: { density: 5 } }, /density/],
       [{ global: { bar: 'yes' } }, /bar/],
+      [{ global: { dockHidden: 'yes' } }, /dockHidden/],
       [{ project: { explored: 'file:a.py' } }, /explored/],
       [{ project: { explored: [1, 2] } }, /explored/],
       [{ project: { startDismissed: 1 } }, /startDismissed/],

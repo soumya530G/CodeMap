@@ -37,7 +37,7 @@ export const ImpactNode = memo(function ImpactNode({ id, data }: NodeProps<Node<
       title={
         data.kind === 'more'
           ? 'Show them all'
-          : `${data.sub}\n${data.confidence === 'heuristic' ? 'A best guess\n' : ''}Click to open its file`
+          : `${data.sub}\n${data.confidence === 'heuristic' ? 'Inferred, not proven\n' : ''}Click to open its file`
       }
       onMouseEnter={() => data.onHover(id)}
       onMouseLeave={() => data.onHover(undefined)}

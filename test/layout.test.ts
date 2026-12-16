@@ -104,3 +104,59 @@ test('tidy: boxes in a later column are pushed right of every lane of the column
   assert.ok(pos.get('leaf')!.x > maxKidX, 'leaf is to the right of all child lanes');
   assert.equal(overlaps(boxes, pos), false);
 });
+
+/** Does the straight line source -> target (right edge to left edge, at mid height) run behind some other box? */
+const linesBehindBoxes = (
+  boxes: LBox[],
+  edges: { source: string; target: string }[],
+  pos: ReturnType<typeof tidyLayout>,
+) => {
+  const h = new Map(boxes.map((b) => [b.id, b.height]));
+  const bad: string[] = [];
+  for (const e of edges) {
+    const s = pos.get(e.source)!,
+      t = pos.get(e.target)!;
+    const x1 = s.x + opts.colWidth,
+      x2 = t.x;
+    if (x2 - x1 < 1) continue;
+    const y1 = s.y + h.get(e.source)! / 2,
+      y2 = t.y + h.get(e.target)! / 2;
+    const yAt = (x: number) => y1 + ((y2 - y1) * (x - x1)) / (x2 - x1);
+    for (const b of boxes) {
+      if (b.id === e.source || b.id === e.target) continue;
+      const p = pos.get(b.id)!;
+      if (p.x < x1 - 1 || p.x + opts.colWidth > x2 + 1) continue;
+      const lo = Math.min(yAt(p.x), yAt(p.x + opts.colWidth)),
+        hi = Math.max(yAt(p.x), yAt(p.x + opts.colWidth));
+      if (hi >= p.y && lo <= p.y + b.height) bad.push(`${e.source}>${e.target} behind ${b.id}`);
+    }
+  }
+  return bad;
+};
+
+test('tidy: a line never runs behind a box that is not one of its ends (the "notenest" shape)', () => {
+  // main -> notes -> {config, deps, storage}; deps -> storage; storage -> models; notes -> models:  notes -> storage skips the deps column
+  const boxes = [
+    box('main', 220),
+    box('notes', 330),
+    box('config', 260),
+    box('deps', 220),
+    box('storage', 440),
+    box('models', 300),
+  ];
+  const edges = [
+    { source: 'main', target: 'notes' },
+    { source: 'main', target: 'config' },
+    { source: 'notes', target: 'deps' },
+    { source: 'notes', target: 'storage' },
+    { source: 'deps', target: 'storage' },
+    { source: 'notes', target: 'models' },
+    { source: 'storage', target: 'models' },
+  ];
+  const pos = tidyLayout(boxes, edges, opts);
+  assert.deepEqual(linesBehindBoxes(boxes, edges, pos), []);
+  assert.equal(overlaps(boxes, pos), false, 'and no two boxes overlap');
+  assert.ok(Math.min(...[...pos.values()].map((p) => p.y)) === 0, 'still starts at the top');
+  // deterministic: same input, same output
+  assert.deepEqual([...tidyLayout(boxes, edges, opts)], [...pos]);
+});

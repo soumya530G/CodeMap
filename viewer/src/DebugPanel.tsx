@@ -113,7 +113,7 @@ export function DebugPanel({ file, idx }: { file: GNode; idx: Index }) {
               <span className="w">
                 {c.method} {c.path}
               </span>
-              <span className="r">{c.heuristic ? 'best guess (through a helper or unknown client)' : 'sure'}</span>
+              <span className="r">{c.heuristic ? 'inferred (through a helper or unknown client)' : 'sure'}</span>
             </div>
           ))}
         </>

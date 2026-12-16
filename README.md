@@ -26,7 +26,7 @@ Like it? `npm install -g codemap-ui`, then just run `codemap` in any project. Ne
 
 ## What you get
 
-- **🌳 Tree.** Your folders and files, colour-coded. Click to open a folder or follow a file to what it uses.
+- **🌳 Tree.** Your folders and files, every file in its own colour. Click to open a folder or follow a file to what it uses.
 - **🔗 Relations.** Each file is a box listing what it uses from other files. Click a row to jump to where it is defined.
 - **🌐 API.** Client files, endpoints and the server code that handles them, side by side. Calls with no matching route are flagged.
 - **💥 Impact.** "What breaks if I change this?" as a chain, step by step, ending at the endpoints.
@@ -44,7 +44,7 @@ Like it? `npm install -g codemap-ui`, then just run `codemap` in any project. Ne
 
 ![Notes beside the map](docs/screenshots/notes.png)
 
-Solid arrows are sure matches; dashed ones are marked **best guess**. CodeMap reads code but never runs it, so it labels what it had to infer rather than hide it.
+Solid arrows are sure matches; dashed ones are marked **inferred** (likely, not proven). CodeMap reads code but never runs it, so it labels what it had to infer rather than hide it.
 
 ## Languages
 

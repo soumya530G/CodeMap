@@ -1,5 +1,4 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { ColorModeContext } from './colormode';
 import { getGlobal, setGlobal } from './state';
 import {
   ReactFlow,
@@ -185,7 +184,6 @@ function Inner({
   }, [idx, setNodes, setEdges]);
   const exploreRef = useRef(onExplore);
   exploreRef.current = onExplore;
-  const colorMode = useContext(ColorModeContext);
   const filters = useContext(FiltersContext);
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
@@ -256,21 +254,16 @@ function Inner({
   // which box/arrow is highlighted: `active` after you click a row (stays), `peek` while you hover one (brief)
   const [active, setActive] = useState<{ box: string; edge?: string }>();
   const [peek, setPeek] = useState<{ box: string; edge?: string }>();
+  const [line, setLine] = useState<{ edge: string; a: string; b: string }>(); // a line you clicked: it and the two boxes it joins stay lit
+  useEffect(() => {
+    if (line && !edges.some((e) => e.id === line.edge)) setLine(undefined); // the line went away (a box was closed, the canvas cleared)
+  }, [edges, line]);
   const [barOpen, setBarOpen] = useState(() => getGlobal('bar') !== false);
   const toggleBar = () =>
     setBarOpen((o) => {
       setGlobal({ bar: !o });
       return !o;
     });
-  // colour mode changed: recolour the arrows in place (boxes recolour themselves); never rebuild the canvas
-  useEffect(() => {
-    setEdges((es) =>
-      es.map((e) =>
-        e.id.includes(':head->') ? e : { ...e, style: { ...e.style, stroke: colorOf(idx.byId.get(e.target)!) } },
-      ),
-    );
-  }, [colorMode]); // eslint-disable-line react-hooks/exhaustive-deps
-
   /** Remember a step of your path (like browser history: going back and then somewhere new drops the old forward steps). */
   const record = useCallback(
     (stop: TrailStop) =>
@@ -360,6 +353,7 @@ function Inner({
       );
       setNodes(nodesRef.current);
       setActive({ box: boxId, edge });
+      setLine(undefined); // clicking a row takes over from a clicked line
       setTimeout(() => {
         const el = document.querySelector(`.react-flow__node[data-id="${boxId}"]`)?.getBoundingClientRect();
         const view = document.querySelector('.react-flow')?.getBoundingClientRect();
@@ -378,6 +372,7 @@ function Inner({
       nodesRef.current = nodesRef.current.map((n) => ({ ...n, selected: n.id === id }));
       setNodes(nodesRef.current);
       setActive({ box: id });
+      setLine(undefined);
       glideTo(id);
     },
     [setNodes, glideTo],
@@ -783,8 +778,10 @@ function Inner({
       const left = 76,
         top = 84 + extraTop,
         pad = 28; // the action strip is on the left; the bar on top
-      const aw = view.width - left - pad,
-        ah = view.height - top - pad;
+      // the round buttons (a column at the right, a row along the bottom) must not hide boxes either, unless they are folded away
+      const dock = document.querySelector('main.dock-off') ? 0 : 1;
+      const aw = view.width - left - pad - dock * 64,
+        ah = view.height - top - pad - dock * 40;
       const zoom = Math.min(1, Math.max(0.2, Math.min(aw / bw, ah / bh) * shrink));
       rf.setViewport(
         { x: left + (aw - bw * zoom) / 2 - x1 * zoom, y: top + (ah - bh * zoom) / 2 - y1 * zoom, zoom },
@@ -1614,8 +1611,13 @@ function Inner({
     [nodes, page],
   );
   const shownNodes = useMemo(
-    () => (peek ? pageNodes.map((n) => (n.id === peek.box ? { ...n, className: 'peek' } : n)) : pageNodes),
-    [pageNodes, peek],
+    () =>
+      peek || line
+        ? pageNodes.map((n) =>
+            n.id === peek?.box || n.id === line?.a || n.id === line?.b ? { ...n, className: 'peek' } : n,
+          )
+        : pageNodes,
+    [pageNodes, peek, line],
   );
   const shownEdges = useMemo(
     () =>
@@ -1623,12 +1625,13 @@ function Inner({
         ? []
         : edges.map((e) => {
             // (no lines on the Map: the rings on the related boxes say it, and lines only cut across other boxes)
-            if (e.id === active?.edge || e.id === peek?.edge)
-              return { ...e, style: { ...e.style, strokeWidth: 4.5, opacity: 1 } };
-            if (active?.edge) return { ...e, style: { ...e.style, opacity: 0.22 } };
+            // a clicked line wins: only it is lit; otherwise the arrow of the row you clicked or hover
+            const lit = line ? e.id === line.edge : e.id === active?.edge || e.id === peek?.edge;
+            if (lit) return { ...e, style: { ...e.style, strokeWidth: 4.5, opacity: 1 } };
+            if (line || active?.edge) return { ...e, style: { ...e.style, opacity: 0.22 } };
             return e;
           }),
-    [edges, active, peek, page],
+    [edges, active, peek, page, line],
   );
 
   if ((!focus || nodes.length === 0) && page !== 'error' && !(page === 'impact' && impact))
@@ -1693,13 +1696,17 @@ function Inner({
             nodeTypes={nodeTypes}
             className={tidying ? 'tidying' : ''}
             elementsSelectable={false} // the halo is ours (the box you are on); the library must not also select the box you clicked in
+            onEdgeClick={(_, e) =>
+              setLine((l) => (l?.edge === e.id ? undefined : { edge: e.id, a: e.source, b: e.target }))
+            }
             onPaneClick={() => {
+              setLine(undefined);
               setActive(undefined);
               setPinned(undefined);
               nodesRef.current = nodesRef.current.map((n) => (n.selected ? { ...n, selected: false } : n));
               setNodes(nodesRef.current);
             }}
-            defaultEdgeOptions={{ interactionWidth: 0, focusable: false }} // arrows aren't clickable: their invisible hit area must not cover box headers
+            defaultEdgeOptions={{ interactionWidth: 14, focusable: false }} // a line can be clicked (its hit area sits behind the boxes, so box headers stay clickable)
             onNodeDragStart={pushUndo}
             onNodesChange={handleNodesChange}
             onEdgesChange={onEdgesChange}

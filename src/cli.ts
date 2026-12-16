@@ -566,7 +566,7 @@ async function runQuestion(cmd: string, things: string[], o: O): Promise<never> 
     const n = ix.byId.get(id);
     return n?.path ? `${n.path}${n.line ? `:${n.line}` : ''}` : id;
   };
-  const tag = (c: string) => (c === 'heuristic' ? '  [best guess]' : '');
+  const tag = (c: string) => (c === 'heuristic' ? '  [inferred]' : '');
   const ref = (n: GNode) => ({ id: n.id, name: n.name, kind: n.symKind ?? n.kind, path: n.path, line: n.line });
 
   if (cmd === 'missing') {

@@ -318,7 +318,12 @@ export function serve(
     )
       .then(() => analyze(project, opts))
       .then((g) => {
-        if (repoInfo) g.root = repoInfo.name; // a downloaded copy lives in a folder called 'tree': show the repository's own name
+        if (repoInfo) {
+          // a downloaded copy lives in a folder called 'tree': show the repository's own name, also on the Tree's root folder
+          g.root = repoInfo.name;
+          const top = g.nodes.find((n) => n.id === 'dir:.');
+          if (top) top.name = repoInfo.name;
+        }
         remember(g);
         let added = 0,
           removed = 0,

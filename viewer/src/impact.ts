@@ -195,7 +195,7 @@ export function layoutBlast(ix: QueryIndex, b: Blast, expanded: ReadonlySet<numb
   const detail = [
     b.clients.length ? `${plural(b.clients.length, 'file')} call${b.clients.length === 1 ? 's' : ''} those routes` : '',
     b.truncated ? 'The chain goes deeper than shown.' : '',
-    b.layers.flat().some((a) => a.confidence === 'heuristic') ? 'Dashed boxes are best guesses.' : '',
+    b.layers.flat().some((a) => a.confidence === 'heuristic') ? 'Dashed boxes are inferred.' : '',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -249,7 +249,7 @@ export function layoutPath(ix: QueryIndex, p: PathResult, fromId: string, toId: 
       : `No path between ${a} and ${b}, in either direction.`;
   const detail =
     p.found && steps.some((s) => s.confidence === 'heuristic')
-      ? 'Dashed links are best guesses.'
+      ? 'Dashed links are inferred.'
       : p.found
         ? ''
         : 'Only direct references are followed: calls through interfaces or dynamic code are invisible.';

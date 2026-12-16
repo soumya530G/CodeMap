@@ -52,7 +52,7 @@ export interface GEdge {
   kind: EdgeKind;
   confidence: 'exact' | 'heuristic';
   samePkg?: boolean; // Go: reference to another file of the SAME package (no import involved)
-  guessLines?: number[]; // the lines of `lines` that are best guesses (an edge can mix sure and guessed references; `confidence` is the worst of them)
+  guessLines?: number[]; // the lines of `lines` that are inferred (an edge can mix sure and guessed references; `confidence` is the worst of them)
   sameFile?: boolean; // a reference to something defined in the SAME file (kept for call/impact queries; hidden from the box rows)
   names?: string[]; // imported names (imports edges)
   lines?: number[]; // lines in `from` where it happens
@@ -133,6 +133,14 @@ export interface RawInstance {
   pkg?: string;
 }
 
+/** A parameter with a written type annotation: `def f(store: NoteStore)`. Inside that function (`from`..`to`) the variable is that class, for certain. */
+export interface RawTypedParam {
+  v: string;
+  cls: string;
+  from: number;
+  to: number;
+}
+
 /** A call (or access) on the object itself: `self.m()` / `this.m()` / `super().m()` / `Cls.m()` / a Go method's receiver `r.m()`. Resolved later to a method of `cls` (or of a base class). */
 export interface RawSelfCall {
   cls: string;
@@ -150,6 +158,7 @@ export interface FileFacts {
   goLocal?: string[]; // Go: names this file also declares locally (references to them are heuristic)
   members?: RawMember[];
   instances?: RawInstance[];
+  typedParams?: RawTypedParam[];
   routes?: RawRoute[];
   mounts?: RawMount[];
   ownerPrefix?: Record<string, string>; // same-file router prefixes: APIRouter(prefix='/x'), Blueprint(url_prefix='/x')

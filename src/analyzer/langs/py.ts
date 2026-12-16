@@ -1,7 +1,7 @@
 import type { SyntaxNode } from '../parser.js';
-import type { FileFacts, RawSelfCall } from '../types.js';
+import type { FileFacts, RawSelfCall, RawTypedParam } from '../types.js';
 import { collectSelfRefs, collectUsage } from './usage.js';
-import { InstanceCollector, collectMembers } from './members.js';
+import { InstanceCollector, collectMembers, typedParam } from './members.js';
 
 /** Python: import / from-import (incl. relative), top-level defs. */
 export function extractPy(root: SyntaxNode, withMembers = true): FileFacts {
@@ -60,6 +60,7 @@ export function extractPy(root: SyntaxNode, withMembers = true): FileFacts {
   // typed variables (s = Service(); def f(s: Service)) and ident.member accesses, for method-call resolution
   if (withMembers) {
     const inst = new InstanceCollector();
+    const typed: RawTypedParam[] = [];
     for (const a of root.descendantsOfType('assignment')) {
       const l = a.childForFieldName('left'),
         r = a.childForFieldName('right');
@@ -72,10 +73,14 @@ export function extractPy(root: SyntaxNode, withMembers = true): FileFacts {
           ? p.namedChildren.find((c) => c.type === 'identifier')
           : p.childForFieldName('name');
       const ty = p.childForFieldName('type');
-      if (nm?.type === 'identifier' && ty?.namedChildren[0]?.type === 'identifier' && /^[A-Z]/.test(ty.text))
+      if (nm?.type === 'identifier' && ty?.namedChildren[0]?.type === 'identifier' && /^[A-Z]/.test(ty.text)) {
         inst.add(nm.text, ty.text);
+        const tp = typedParam(p, nm.text, ty.text, ['function_definition']);
+        if (tp) typed.push(tp);
+      }
     }
     f.instances = inst.result();
+    f.typedParams = typed;
     f.members = collectMembers(
       root,
       new Set([...f.imports.flatMap((i) => i.locals ?? []), ...f.instances.map((i) => i.v)]),

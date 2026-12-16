@@ -4,7 +4,8 @@ import { highlightLines } from './highlight';
 import { buildItems, search } from './search';
 import { useCodeTabs, keyOf } from './codetabs';
 import { MapIcon } from './icons';
-import { isTextDoc } from '../../src/shared/textdoc.js';
+import { isMarkdown, isTextDoc } from '../../src/shared/textdoc.js';
+import { renderPreview } from './mdpreview';
 
 /** What to show: a symbol (or a whole file), and optionally the place that uses it. */
 export interface CodeInfo {
@@ -353,9 +354,11 @@ function CodePane({
   const sym = info.symbolId ? idx.byId.get(info.symbolId) : undefined;
   const caller = info.callerId ? idx.byId.get(info.callerId) : undefined;
   const [whole, setWhole] = useState(false);
+  const [raw, setRaw] = useState(false); // a Markdown file opens drawn (preview); "Raw" shows the text as written
 
   useEffect(() => {
     setWhole(false);
+    setRaw(false);
     setPicking(false);
   }, [info.fileId, info.symbolId, info.failLine]);
 
@@ -472,6 +475,24 @@ function CodePane({
           <>
             <h4>
               {info.failLine ? '🧯 It failed here' : sym ? 'What it does' : 'The file'}
+              {isMarkdown(file.path ?? '') && (
+                <span className="md-seg" role="group" aria-label="How to show this file">
+                  <button
+                    className={raw ? '' : 'on'}
+                    onClick={() => setRaw(false)}
+                    title="Drawn, with headings and lists"
+                  >
+                    Preview
+                  </button>
+                  <button
+                    className={raw ? 'on' : ''}
+                    onClick={() => setRaw(true)}
+                    title="The text as written, with line numbers"
+                  >
+                    Raw
+                  </button>
+                </span>
+              )}
               <small>
                 {file.name}
                 {info.failLine
@@ -487,6 +508,14 @@ function CodePane({
               <Problem msg={def.error} />
             ) : !def.data ? (
               <div className="code-loading">Loading…</div>
+            ) : isMarkdown(file.path ?? '') && !raw ? (
+              <div
+                className="notes-rendered md-preview"
+                onClick={(e) => {
+                  if ((e.target as HTMLElement).closest('a[href="#"]')) e.preventDefault(); // [[file:line]] references go nowhere here
+                }}
+                dangerouslySetInnerHTML={{ __html: renderPreview(def.data.lines.join('\n')) }}
+              />
             ) : (
               <Code
                 src={def.data}

@@ -28,9 +28,8 @@ export function dataHome(): string {
 }
 
 export interface GlobalPrefs {
-  colorMode?: 'type' | 'file';
-  density?: 'cozy' | 'compact';
   bar?: boolean;
+  dockHidden?: boolean; // the round buttons (Notes, AI, Compare, Repo, Center) are folded away
 }
 export interface ProjectState {
   filters?: Record<string, unknown>;
@@ -173,17 +172,13 @@ export function sanitize(body: unknown): { global: GlobalPrefs; project: Project
   const plain = (x: unknown) => typeof x === 'object' && x !== null && !Array.isArray(x);
   if (!plain(g) || !plain(p)) return 'global and project must be objects';
 
-  if ('colorMode' in g) {
-    if (g.colorMode !== 'type' && g.colorMode !== 'file') return 'colorMode must be "type" or "file"';
-    global.colorMode = g.colorMode;
-  }
-  if ('density' in g) {
-    if (g.density !== 'cozy' && g.density !== 'compact') return 'density must be "cozy" or "compact"';
-    global.density = g.density;
-  }
   if ('bar' in g) {
     if (typeof g.bar !== 'boolean') return 'bar must be true or false';
     global.bar = g.bar;
+  }
+  if ('dockHidden' in g) {
+    if (typeof g.dockHidden !== 'boolean') return 'dockHidden must be true or false';
+    global.dockHidden = g.dockHidden;
   }
 
   if ('explored' in p) {

@@ -1,25 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renderMarkdown, notesToMarkdown } from '../src/shared/markdown.js';
+import { notesToMarkdown } from '../src/shared/markdown.js';
+import { renderNotePreview } from '../viewer/src/mdpreview.js';
 import { sanitize } from '../src/state.js';
 
-test('markdown: headings, bold, italic, code, lists, checklists, fences', () => {
-  const h = renderMarkdown(
-    '# Title\n## Two\n### Three\nplain **bold** and *it* and `x < y`\n- a\n- [x] done\n- [ ] todo\n```\n<b>raw</b>\n```',
+test('notes preview: headings, bold, italic, code, lists, checklists, fences, tables', () => {
+  const h = renderNotePreview(
+    '# Title\n## Two\n### Three\nplain **bold** and *it* and `x < y`\n- a\n- [x] done\n- [ ] todo\n```\n<b>raw</b>\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n',
   );
-  assert.match(h, /<h1>Title<\/h1><h2>Two<\/h2><h3>Three<\/h3>/);
+  assert.match(h, /<h1>Title<\/h1>\s*<h2>Two<\/h2>\s*<h3>Three<\/h3>/);
   assert.match(h, /<strong>bold<\/strong>/);
   assert.match(h, /<em>it<\/em>/);
   assert.match(h, /<code>x &lt; y<\/code>/);
   assert.match(h, /<li>a<\/li>/);
   assert.match(h, /<li class="task"><span class="chk on"[^>]*><\/span>done<\/li>/);
   assert.match(h, /<li class="task"><span class="chk"[^>]*><\/span>todo<\/li>/);
-  assert.match(h, /<pre><code>&lt;b&gt;raw&lt;\/b&gt;<\/code><\/pre>/);
+  assert.match(h, /<pre><code>&lt;b&gt;raw&lt;\/b&gt;\s*<\/code><\/pre>/);
+  assert.match(h, /<table>[\s\S]*<th>a<\/th>[\s\S]*<td>2<\/td>[\s\S]*<\/table>/, 'a table is drawn');
 });
 
-test('markdown: pasted HTML and scripts never run; only http(s) links; code refs become links', () => {
-  const h = renderMarkdown(
-    '<img src=x onerror=alert(1)> <script>alert(1)</script> [bad](javascript:alert(1)) [ok](https://a.dev/x) see [[web/src/api.ts:12]]',
+test('notes preview: pasted HTML and scripts never run; only http(s) links; code refs become links', () => {
+  const h = renderNotePreview(
+    '<img src=x onerror=alert(1)> <script>alert(1)</script> [bad](javascript:alert(1)) [ok](https://a.dev/x) see [[web/src/api.ts:12]] and [[plain/file.py]]',
   );
   assert.doesNotMatch(h, /<img|<script/);
   assert.doesNotMatch(h, /href="javascript/);
@@ -27,6 +29,11 @@ test('markdown: pasted HTML and scripts never run; only http(s) links; code refs
   assert.match(
     h,
     /<a class="note-ref" href="#" data-path="web\/src\/api\.ts" data-line="12">web\/src\/api\.ts:12<\/a>/,
+  );
+  assert.match(
+    h,
+    /<a class="note-ref" href="#" data-path="plain\/file\.py">plain\/file\.py<\/a>/,
+    'a reference without a line',
   );
 });
 
@@ -282,8 +289,8 @@ test('your project data lives in the XDG data folder; older files in the config 
     );
     assert.equal(readState(project).project.notes?.pages[0].text, 'hello', 'the newer file wins from now on');
     // settings that follow you everywhere stay in the config folder
-    mergeState(project, { global: { density: 'compact' }, project: {} });
-    assert.equal(JSON.parse(readFileSync(join(configHome(), 'settings.json'), 'utf8')).global.density, 'compact');
+    mergeState(project, { global: { dockHidden: true }, project: {} });
+    assert.equal(JSON.parse(readFileSync(join(configHome(), 'settings.json'), 'utf8')).global.dockHidden, true);
     assert.equal(existsSync(join(dataHome(), 'settings.json')), false);
   } finally {
     for (const [k, v] of [

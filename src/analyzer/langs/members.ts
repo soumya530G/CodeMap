@@ -1,5 +1,5 @@
 import type { SyntaxNode } from '../parser.js';
-import type { RawInstance, RawMember } from '../types.js';
+import type { RawInstance, RawMember, RawTypedParam } from '../types.js';
 
 /** Collects variable -> type declarations; a variable name declared with conflicting types is dropped (ambiguous). */
 export class InstanceCollector {
@@ -37,4 +37,11 @@ export function collectMembers(
     if (m) out.push({ ident: obj.text, member: m.text, line: n.startPosition.row + 1 });
   }
   return out;
+}
+
+/** The lines of the function a parameter belongs to (the nearest enclosing node of one of `fnTypes`), for `RawTypedParam`. */
+export function typedParam(p: SyntaxNode, v: string, cls: string, fnTypes: string[]): RawTypedParam | undefined {
+  let n: SyntaxNode | null = p.parent;
+  while (n && !fnTypes.includes(n.type)) n = n.parent;
+  return n ? { v, cls, from: n.startPosition.row + 1, to: n.endPosition.row + 1 } : undefined;
 }

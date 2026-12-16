@@ -2,7 +2,6 @@ import { useContext, useMemo, useRef, useState } from 'react';
 import { ReactFlow, Background, Controls, Handle, Position, type Node, type Edge, type NodeProps } from '@xyflow/react';
 import { colorOf, type GNode, type Index } from './data';
 import { FiltersContext } from './filters';
-import { ColorModeContext } from './colormode';
 import { CodeDrawer, type CodeInfo } from './CodeDrawer';
 import { useCodeTabs } from './codetabs';
 import { CenterButton } from './CenterButton';
@@ -90,7 +89,6 @@ export function ApiView({
   const { code, setCode } = useCodeTabs(); // the active code tab (the files open there are kept by the app, so they survive a change of tab)
   const flow = useRef<{ fitView: (o?: { padding?: number; duration?: number }) => unknown }>(undefined);
   const f = useContext(FiltersContext);
-  const mode = useContext(ColorModeContext);
   const { nodes, edges, count, total } = useMemo(() => {
     const allEndpoints = idx.g.nodes.filter((n) => n.kind === 'endpoint');
     const text = f.apiText.trim().toLowerCase();
@@ -239,7 +237,7 @@ export function ApiView({
       })),
     ];
     return { nodes: ns, edges: es, count: endpoints.length, total: allEndpoints.length };
-  }, [idx, onOpenFile, f, highlight, mode]);
+  }, [idx, onOpenFile, f, highlight]);
 
   if (!count && total > 0)
     return (
@@ -289,7 +287,7 @@ export function ApiView({
         <CodeDrawer idx={idx} info={code} onClose={() => setCode(undefined)} onBlast={onBlast} onPath={onPath} />
       )}
       <div className="hint" style={{ left: 60 }}>
-        Solid line: a sure match · dashed: a best guess · red dashed box: called, but no matching server route · click a
+        Solid line: a sure match · dashed: inferred · red dashed box: called, but no matching server route · click a
         file to open it · {'</>'} shows its code
       </div>
     </div>

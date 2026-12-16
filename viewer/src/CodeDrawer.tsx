@@ -4,6 +4,7 @@ import { highlightLines } from './highlight';
 import { buildItems, search } from './search';
 import { useCodeTabs, keyOf } from './codetabs';
 import { MapIcon } from './icons';
+import { isTextDoc } from '../../src/shared/textdoc.js';
 
 /** What to show: a symbol (or a whole file), and optionally the place that uses it. */
 export interface CodeInfo {
@@ -416,38 +417,40 @@ function CodePane({
         </div>
       </header>
 
-      {!pkg && (onBlast || onPath) && (
-        <div className="dactions">
-          {onBlast && (
-            <button
-              className="chip-link"
-              onClick={() => onBlast(subject)}
-              title="Everything that depends on this, step by step"
-            >
-              💥 What breaks if I change this?
-            </button>
-          )}
-          {onPath && (
-            <button
-              className="chip-link"
-              onClick={() => setPicking((p) => !p)}
-              title="The shortest chain of uses from this to another function or file"
-            >
-              🧭 Path to…
-            </button>
-          )}
-          {picking && onPath && (
-            <PathPicker
-              idx={idx}
-              onCancel={() => setPicking(false)}
-              onPick={(to) => {
-                setPicking(false);
-                onPath(subject, to);
-              }}
-            />
-          )}
-        </div>
-      )}
+      {!pkg &&
+        !isTextDoc(file.path ?? '') &&
+        (onBlast || onPath) && ( // (a document has no callers or callees to ask about)
+          <div className="dactions">
+            {onBlast && (
+              <button
+                className="chip-link"
+                onClick={() => onBlast(subject)}
+                title="Everything that depends on this, step by step"
+              >
+                💥 What breaks if I change this?
+              </button>
+            )}
+            {onPath && (
+              <button
+                className="chip-link"
+                onClick={() => setPicking((p) => !p)}
+                title="The shortest chain of uses from this to another function or file"
+              >
+                🧭 Path to…
+              </button>
+            )}
+            {picking && onPath && (
+              <PathPicker
+                idx={idx}
+                onCancel={() => setPicking(false)}
+                onPick={(to) => {
+                  setPicking(false);
+                  onPath(subject, to);
+                }}
+              />
+            )}
+          </div>
+        )}
       <div className="dbody">
         {caller && sites.length > 0 && (
           <>

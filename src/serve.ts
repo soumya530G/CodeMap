@@ -31,6 +31,7 @@ import { exportNotes, ExportError } from './notesexport.js';
 import { analyze, projectFingerprint, type CachedFile, type Options } from './analyzer/analyze.js';
 import { loadParseCache, saveParseCache } from './analyzer/diskcache.js';
 import { langOf } from './analyzer/walk.js';
+import { isTextDoc } from './shared/textdoc.js';
 import { mergeState, readState, sanitize } from './state.js';
 
 const TYPES: Record<string, string> = {
@@ -75,12 +76,14 @@ export function serve(
     process.exit(1);
   }
   const dist = join(dirname(fileURLToPath(import.meta.url)), '..', 'viewer', 'dist');
-  // /source may only read code files the analyzer itself listed (so no .env, no keys, no files outside the project)
+  // /source may only read code files (and Markdown / text documents) the analyzer itself listed (so no .env, no keys, no files outside the project)
   let known = new Set<string>();
   const MAX_WINDOW = 400,
     MAX_BYTES = (opts.maxFileKB ?? 1000) * 1024;
   const remember = (g: Awaited<ReturnType<typeof analyze>>) => {
-    known = new Set(g.nodes.filter((n) => n.kind === 'file' && n.lang).map((n) => n.path!));
+    known = new Set(
+      g.nodes.filter((n) => n.kind === 'file' && (n.lang || isTextDoc(n.path ?? ''))).map((n) => n.path!),
+    );
     return g;
   };
   // One analysis at a time. Loading the page reads the project again (so a reload shows your latest edits), but everyone who asks
@@ -609,7 +612,8 @@ export function serve(
           rel.split('/').some((s) => s === '..' || s === '');
         if (bad) return json(res, 400, { error: 'bad path' });
         if (!known.size) await getGraph(false); // asked before the page loaded the graph
-        if (!known.has(rel) || !langOf(rel)) return json(res, 404, { error: 'not a code file of this project' });
+        if (!known.has(rel) || !(langOf(rel) || isTextDoc(rel)))
+          return json(res, 404, { error: 'not a code or text file of this project' });
         const abs = join(project, rel);
         const size = statSync(abs).size;
         if (size > MAX_BYTES)

@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { VERSION } from './version.js';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isTextDoc } from './shared/textdoc.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -524,7 +525,7 @@ export async function runMcp(projectArg: string, baseOpts: Options = {}): Promis
       if ('fail' in p) return reply(p.fail);
       const n = p.node;
       const file = n.kind === 'file' ? n : n.path ? ix.byId.get(`file:${n.path}`) : undefined;
-      if (!file?.path || !file.lang)
+      if (!file?.path || !(file.lang || isTextDoc(file.path)))
         return reply({ error: true, text: `${describe(n)} has no source file CodeMap can show.` });
       const abs = resolve(project, file.path);
       const inside = relative(project, abs); // (not a '/' prefix test: Windows paths use backslashes)

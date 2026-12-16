@@ -34,18 +34,18 @@ Add it once per tool (run it from your project folder, or add `--dir /path/to/pr
 
 What the assistant can ask (eleven tools, all read-only):
 
-| Tool               | Answers                                                                          |
-| ------------------ | -------------------------------------------------------------------------------- |
-| `project_overview` | what the project is, where to begin, the most used files                         |
-| `project_map`      | the whole compact map above, sized to a token budget                             |
-| `find`             | files, functions, folders and endpoints by name                                  |
-| `who_uses`         | everything that references a function or file                                    |
-| `blast_radius`     | what breaks if you change it, by distance, with endpoints                        |
-| `path_between`     | how A reaches B                                                                  |
-| `change_summary`   | what a change did to the structure (needs a git repository)                      |
-| `dead_code`        | what nothing uses                                                                |
-| `missing_things`   | imports, files and methods that do not exist, with "did you mean"                |
-| `explain_error`    | a pasted stack trace as the steps in your code, ending at the suspect            |
-| `read_code`        | the source of a function or a line range of a file (only files CodeMap analysed) |
+| Tool               | Answers                                                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `project_overview` | what the project is, where to begin, the most used files                                                            |
+| `project_map`      | the whole compact map above, sized to a token budget                                                                |
+| `find`             | files, functions, folders and endpoints by name                                                                     |
+| `who_uses`         | everything that references a function or file                                                                       |
+| `blast_radius`     | what breaks if you change it, by distance, with endpoints                                                           |
+| `path_between`     | how A reaches B                                                                                                     |
+| `change_summary`   | what a change did to the structure (needs a git repository)                                                         |
+| `dead_code`        | what nothing uses                                                                                                   |
+| `missing_things`   | imports, files and methods that do not exist, with "did you mean"                                                   |
+| `explain_error`    | a pasted stack trace as the steps in your code, ending at the suspect                                               |
+| `read_code`        | the source of a function or a line range of a file (only code files CodeMap analysed, plus Markdown and text files) |
 
 The project is read when the server starts and again, changed files only, when an answer is older than ten seconds or a tool is called with `refresh: true`. Long answers are cut with an "and N more" note so they fit an assistant's memory.

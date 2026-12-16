@@ -105,6 +105,8 @@ Press the 📝 button (or `Alt+N`) to open a notes panel beside whatever you are
 
 Anything else still appears in the tree, just without relations.
 
+**Documents.** Markdown (`.md`, `.markdown`) and text (`.txt`) files can be opened in the code panel like code, as plain text with line numbers, and the MCP `read_code` tool reads them too. They are shown as written, not drawn as a formatted page. Settings files (`.toml`, `.yaml`, `.json`, `.env`) are not opened: they are rarely part of the code itself and are where secrets tend to live, so they stay in the tree only.
+
 ## Command line
 
 ```bash
@@ -112,9 +114,11 @@ codemap [dir]                              # the visualizer; dir defaults to the
 codemap -p 5000                            # a port of your choice (default: this project's last port, else 4173, else any free one)
 codemap analyze [dir] -o graph.json        # just write the graph, no UI
 codemap --help                             # every command and option; `codemap diff --help` explains one command
+codemap --version                          # which release is installed
+codemap completion bash                    # Tab completion for bash, zsh, fish or PowerShell (see Install)
 ```
 
-Options can be written `--port 5000` or `--port=5000`.
+Options can be written `--port 5000` or `--port=5000`. A mistyped flag is an error that suggests the right one (`unknown option '--prot'`, `Did you mean --port?`). The help is coloured on a terminal; set `NO_COLOR` to turn that off.
 
 ### Ask questions from the terminal
 
@@ -244,7 +248,7 @@ Keep the CodeMap page open for the project, run your tests or app through `codem
 - It runs only on your machine. The only time it uses the network is when **you** open a repository by link (below), and then it talks only to that repository's own host, through your own git. There is no telemetry; fonts and the syntax highlighter are bundled.
 - The server listens on `127.0.0.1` only, and refuses any request whose `Host` header is not `localhost`, `127.0.0.1` or `[::1]`, so a web page you visit cannot reach it by rebinding a name to your machine.
 - The code drawer reads files through `/source`, which serves only **code files the analyzer found inside the project folder**. It refuses `..`, absolute paths, `.env`-style files and anything else, and never returns more than 400 lines at once (or, for the code view's "whole file", a file over the size limit).
-- CodeMap remembers a few things for you: which files you have explored, your filters, whether you closed the Start card, and your colour/size/toolbar choices. They are saved in your user config folder (`~/.config/codemap/` on Linux, per project and keyed by the project's full path, so they survive a port change and two folders with the same name never mix). Nothing is ever written inside your project. Next to your saved state the config folder also holds the reading cache (`parse/`) and each project's last port (`ports/`). Set `CODEMAP_HOME` to move the folder; delete it to forget everything.
+- CodeMap remembers a few things for you, in your own folders and never inside your project. **Per project** (which files you have explored, your filters, whether you closed the Start card, your open boxes, notes and code tabs) it is kept in your user data folder (`~/.local/share/codemap/projects/` on Linux, `%LOCALAPPDATA%\codemap` on Windows), keyed by the project's full path, so it survives a port change and two folders with the same name never mix. **Your preferences** (colour, size, toolbar) are in the config folder (`~/.config/codemap/settings.json`, `%APPDATA%\codemap` on Windows), together with the reading cache (`parse/`) and each project's last port (`ports/`). Set `CODEMAP_HOME` to put everything in one folder; delete these folders to forget everything.
 
 ## Limitations
 
@@ -276,12 +280,12 @@ project folder ──► analyzer ──► graph.json ──► viewer (React)
 ## Development
 
 ```bash
-npm test          # over 100 automated tests
+npm test          # about 380 automated tests
 npm run dev -- <dir>
 ```
 
 The tests cover the analyzer (fixture projects in `test/fixtures/`), search ranking, the tidy-up layout, progress, the syntax highlighter, the server and its `/source` safety rules,
-and the whole UI end to end. The UI tests drive a real headless Chrome/Chromium over the DevTools protocol, with no extra dependency; they skip themselves if no browser is installed.
+and the whole UI end to end. The UI tests drive a real headless Chrome/Chromium over the DevTools protocol, with no extra dependency; they skip themselves if no browser is installed (Chrome or Edge on Windows, or set `CHROME_BIN`). CI runs everything on Linux and on Windows.
 
 ```
 src/analyzer/    parsing, per-language extractors, import resolution, graph assembly

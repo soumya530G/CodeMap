@@ -79,11 +79,10 @@ export function StartPanel({
             <i style={{ width: `${(100 * explored) / total}%` }} />
           </span>
           <span>
-            🌱 You've opened <b>{explored}</b> of {total} code files
+            🌱
             {explored > 0 && (
               <>
                 {' '}
-                ·{' '}
                 <button className="linklike" onClick={onReset}>
                   start over
                 </button>

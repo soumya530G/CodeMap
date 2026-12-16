@@ -157,3 +157,34 @@ test('a file that is over the size limit says so (size, limit, where it is) inst
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Markdown and text files can be read like code; settings files (yaml, toml) are listed in the project but never served', async () => {
+  const s = await serve('test/fixtures/docs', 0, {}, true);
+  try {
+    const at = `http://127.0.0.1:${s.port}`;
+    const g = (await (await fetch(`${at}/graph.json`)).json()) as {
+      nodes: { path?: string; kind: string; lang?: string }[];
+    };
+    const listed = g.nodes.filter((n) => n.kind === 'file').map((n) => n.path);
+    for (const p of ['README.md', 'notes/todo.txt', 'config.yaml', 'settings.toml'])
+      assert.ok(listed.includes(p), `${p} is in the tree`);
+    const read = async (p: string) => {
+      const r = await fetch(`${at}/source?path=${encodeURIComponent(p)}&all=1`);
+      return { status: r.status, body: (await r.json()) as any };
+    };
+    const md = await read('README.md');
+    assert.equal(md.status, 200);
+    assert.equal(md.body.lines[0], '# The docs project');
+    assert.equal(md.body.total, 6);
+    const txt = await read('notes/todo.txt');
+    assert.equal(txt.status, 200);
+    assert.deepEqual(txt.body.lines, ['Plain notes, one thing per line.', 'Call the printer person.']);
+    for (const p of ['config.yaml', 'settings.toml']) {
+      const r = await read(p);
+      assert.equal(r.status, 404, `${p} is not served`);
+      assert.doesNotMatch(JSON.stringify(r.body), /not-for-the-code-panel|also-not-for/);
+    }
+  } finally {
+    s.server.close();
+  }
+});

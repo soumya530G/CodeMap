@@ -23,6 +23,7 @@ let ov = '';
 let many = '';
 let chain = '';
 let dead = '';
+let docs = '';
 const servers: Server[] = [];
 
 const HOME = resolve('test/.tmp-home-ui'); // where the servers keep saved state during these tests (never your real one)
@@ -44,6 +45,7 @@ before(async () => {
     ['test/fixtures/calls', (u: string) => (calls = u)],
     ['test/fixtures/chain', (u: string) => (chain = u)],
     ['test/fixtures/dead', (u: string) => (dead = u)],
+    ['test/fixtures/docs', (u: string) => (docs = u)],
   ] as const) {
     const { server, port } = await serve(dir, 0, {}, true);
     servers.push(server);
@@ -3333,6 +3335,9 @@ test('Progress: finishing a folder celebrates once (toast + gold ring); start ov
   assert.equal(await b.eval(`!!document.querySelector('.toast')`), false, 'celebrated once only');
   await b.click('nav button', '🏠');
   await b.waitFor(`document.querySelector('.start .linklike')`);
+  const prog = await b.eval<string>(`document.querySelector('.start-prog').innerText`);
+  assert.match(prog, /start over/, 'the way back to zero is there');
+  assert.doesNotMatch(prog, /You've opened|code files/, 'the Welcome card shows the bar, not a sentence about it');
   await b.click('.start .linklike', 'start over');
   await b.waitFor(`${pill}.includes('0 / 7')`);
 });
@@ -4814,5 +4819,38 @@ test(
     assert.equal(w.share, 50, 'double-click resets');
     assert.equal(Math.abs(w.a - w.b) <= 4, true);
     assert.equal(await b.eval(`localStorage.getItem('codemap.splitShare')`), null, 'the reset is remembered too');
+  },
+);
+
+test(
+  'Markdown and text files open in the code panel as plain text (no "what breaks" questions for a document), and settings files are not offered',
+  { skip },
+  async () => {
+    await fresh(`${docs}/?file=file:README.md`, `document.querySelector('.card')`);
+    await b.click('.card button[title="Open the whole file"]');
+    await b.waitFor(`document.querySelector('.drawer .code .ln')`);
+    const md = await b.eval<string>(`document.querySelector('.drawer .code').innerText`);
+    assert.match(md, /# The docs project/);
+    assert.match(md, /Some \*markdown\* text with a `code span`\./, 'shown as written, not drawn');
+    assert.match(md, /- second point/);
+    const questions = await b.eval<string>(
+      `(document.querySelector('.drawer .dactions') || { innerText: '' }).innerText`,
+    );
+    assert.doesNotMatch(questions, /What breaks|Path to/, 'a document has no callers to ask about');
+
+    await fresh(`${docs}/?file=file:notes/todo.txt`, `document.querySelector('.card')`);
+    await b.click('.card button[title="Open the whole file"]');
+    await b.waitFor(`document.querySelector('.drawer .code .ln')`);
+    assert.match(
+      await b.eval<string>(`document.querySelector('.drawer .code').innerText`),
+      /Call the printer person\./,
+    );
+
+    // a settings file shows in the tree like any file, but its content is never fetched into the page
+    await fresh(`${docs}/?file=file:config.yaml`, `document.querySelector('.card')`);
+    await b.click('.card button[title="Open the whole file"]');
+    await b.waitFor(`document.querySelector('.drawer')`);
+    await sleep(600);
+    assert.doesNotMatch(await b.eval<string>(`document.querySelector('.drawer').innerText`), /not-for-the-code-panel/);
   },
 );

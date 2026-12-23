@@ -6,6 +6,41 @@ const METHOD_PROPS = new Set([...HTTP_METHODS.map((m) => m.toLowerCase()), 'all'
 const CLIENT_OBJ =
   /^(axios|ky|got|superagent|request|http|https|\$http|api|apiclient|client|instance|fetcher|httpclient)$/i;
 const FN_TYPES = new Set(['arrow_function', 'function_expression', 'function']);
+/** Names that read as an HTTP client (authApi, httpClient, enhancedApi) and names that read as a server's router or app (apiRouter, app). */
+const CLIENTISH = /(axios|api|client|http|fetch|request|superagent|sdk)/i;
+const SERVERISH = /^(app|server|srv|fastify|koa|express|hono|router|routes?)$|(router|routes?|controller|server)$/i;
+/** A last argument that is plain data (a request body), never a route handler. */
+const DATA_TYPES = new Set(['object', 'array', 'template_string', 'number', 'true', 'false', 'null', 'new_expression']);
+const FUNCTION_LIKE = new Set([
+  'arrow_function',
+  'function_expression',
+  'function',
+  'function_declaration',
+  'method_definition',
+  'generator_function',
+  'generator_function_declaration',
+]);
+
+/** Is `name`, at this call, a parameter or a local variable holding data (not a function) of a function around it? Then it is a request body. */
+function isDataHere(call: SyntaxNode, name: string): boolean {
+  for (let n: SyntaxNode | null = call.parent; n; n = n.parent) {
+    if (!FUNCTION_LIKE.has(n.type)) continue;
+    const params = n.childForFieldName('parameters') ?? n.childForFieldName('parameter');
+    if (
+      params &&
+      (params.type === 'identifier'
+        ? params.text === name
+        : params.descendantsOfType('identifier').some((i) => i.text === name))
+    )
+      return true;
+    const body = n.childForFieldName('body');
+    for (const d of body?.descendantsOfType('variable_declarator') ?? []) {
+      const v = d.childForFieldName('value');
+      if (d.childForFieldName('name')?.text === name && v && !FN_TYPES.has(v.type)) return true;
+    }
+  }
+  return false;
+}
 
 /** Literal text of a URL expression; non-literal parts become `{}`. */
 function urlText(n: SyntaxNode | null | undefined): string | undefined {
@@ -90,6 +125,21 @@ export function extractApiJs(root: SyntaxNode): { routes: RawRoute[]; calls: Raw
   };
   for (const c of root.descendantsOfType(['function_declaration', 'variable_declarator'])) findWrappers(c);
 
+  // clients made with axios.create(...), ky.create(...), got.extend(...) or new Axios(...), whatever they are called
+  const clientVars = new Set<string>();
+  for (const d of root.descendantsOfType('variable_declarator')) {
+    const v = d.childForFieldName('value');
+    const name = d.childForFieldName('name')?.text;
+    if (!v || !name) continue;
+    if (
+      v.type === 'call_expression' &&
+      /^(axios|ky|got|superagent)\.(create|extend)$/.test(v.childForFieldName('function')?.text ?? '')
+    )
+      clientVars.add(name);
+    if (v.type === 'new_expression' && /^Axios$/.test(v.childForFieldName('constructor')?.text ?? ''))
+      clientVars.add(name);
+  }
+
   const visit = (n: SyntaxNode) => {
     if (n.type === 'call_expression') {
       const fn = n.childForFieldName('function');
@@ -149,8 +199,19 @@ export function extractApiJs(root: SyntaxNode): { routes: RawRoute[]; calls: Raw
                 handler: undefined,
                 owner: rootIdent(fn.childForFieldName('object')!),
               }); // app.get('/x', (req,res)=>…)
-            } else if (CLIENT_OBJ.test(last)) {
-              calls.push({ method: method === 'ANY' ? 'GET' : method, path: full, line }); // axios.get('/x')
+            } else if (
+              CLIENT_OBJ.test(last) ||
+              clientVars.has(last) ||
+              (CLIENTISH.test(last) && !SERVERISH.test(last))
+            ) {
+              calls.push({ method: method === 'ANY' ? 'GET' : method, path: full, line }); // axios.get('/x'), authApi.post('/x', body)
+            } else if (
+              args.length >= 2 &&
+              !SERVERISH.test(last) &&
+              (DATA_TYPES.has(lastArg.type) || (lastArg.type === 'identifier' && isDataHere(n, lastArg.text)))
+            ) {
+              // thing.post('/x', { a: 1 }) / thing.post('/x', payload): the last argument is the request body, so this is a call, not a route
+              calls.push({ method: method === 'ANY' ? 'GET' : method, path: full, line, heuristic: true });
             } else if (args.length >= 2 && !np.host && ['identifier', 'member_expression'].includes(lastArg.type)) {
               const h = lastArg.type === 'identifier' ? lastArg.text : lastArg.childForFieldName('property')?.text;
               routes.push({

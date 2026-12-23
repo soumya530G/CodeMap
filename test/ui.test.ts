@@ -25,6 +25,8 @@ let chain = '';
 let dead = '';
 let docs = '';
 let morerows = '';
+let manyapi = '';
+let subres = '';
 const servers: Server[] = [];
 
 const HOME = resolve('test/.tmp-home-ui'); // where the servers keep saved state during these tests (never your real one)
@@ -48,6 +50,8 @@ before(async () => {
     ['test/fixtures/dead', (u: string) => (dead = u)],
     ['test/fixtures/docs', (u: string) => (docs = u)],
     ['test/fixtures/morerows', (u: string) => (morerows = u)],
+    ['test/fixtures/manyapi', (u: string) => (manyapi = u)],
+    ['test/fixtures/subres', (u: string) => (subres = u)],
   ] as const) {
     const { server, port } = await serve(dir, 0, {}, true);
     servers.push(server);
@@ -5115,5 +5119,162 @@ test(
     } finally {
       await b.send('Emulation.clearDeviceMetricsOverride');
     }
+  },
+);
+
+test(
+  'API page, many endpoints: groups first (name, count, methods); a click opens the group as a tab with its callers and handlers; tabs can be closed; a search pick opens its group',
+  { skip },
+  async () => {
+    await fresh(`${manyapi}/?tab=api&start=0`, `document.querySelector('.apigroup')`);
+    const groups = () =>
+      b.eval<string[]>(
+        `[...document.querySelectorAll('.apigroup')].map(g => g.querySelector('.gname').textContent + '=' + g.querySelector('.gcount').textContent)`,
+      );
+    const tabs = () =>
+      b.eval<string[]>(
+        `[...document.querySelectorAll('.apitab')].map(t => t.innerText.replace(/\\s+/g, ' ').replace(/ ×$/, '').trim())`,
+      );
+    assert.deepEqual(await groups(), [
+      '/billing=6',
+      '/items=6',
+      '/orders=6',
+      '/reports=6',
+      '/users=6',
+      'No matching route=1',
+    ]);
+    assert.match(
+      await b.eval<string>(`document.querySelector('.apigroup').innerText`),
+      /GET 3[\s\S]*DELETE[\s\S]*POST[\s\S]*PUT/,
+      'the methods are shown on the group',
+    );
+    assert.equal(await b.eval(`document.querySelectorAll('.apinode').length`), 0, 'nothing but groups at first');
+    assert.deepEqual(await tabs(), ['All groups 6']);
+    const open = (name: string) =>
+      b.eval(
+        `[...document.querySelectorAll('.apigroup')].find(g => g.textContent.includes(${JSON.stringify(name)})).click()`,
+      );
+    await open('/orders');
+    await b.waitFor(`document.querySelectorAll('.apinode').length >= 12`);
+    assert.deepEqual(await tabs(), ['All groups 6', '/orders 6']);
+    assert.equal(
+      await b.eval(`document.querySelectorAll('.apigroup').length`),
+      0,
+      'the group page is replaced by the group',
+    );
+    const titles = await b.eval<string[]>(`[...document.querySelectorAll('.apinode .t')].map(t => t.textContent)`);
+    assert.ok(
+      titles.some((t) => /POST\s*\/$/.test(t)),
+      titles.join(' | '),
+    );
+    assert.ok(
+      titles.some((t) => /list_orders/.test(t)),
+      'its handlers are drawn',
+    );
+    assert.ok(
+      titles.some((t) => /client\.ts/.test(t)),
+      'and who calls it',
+    );
+    assert.ok(!titles.some((t) => /\/users/.test(t)), 'other groups are not drawn');
+    assert.ok(!titles.some((t) => /\/api/.test(t)), 'the start every route shares (/api) is left out of the boxes');
+    // back to all groups, open a second one: both tabs stay
+    await b.click('.apitab', 'All groups');
+    await b.waitFor(`document.querySelectorAll('.apigroup').length === 6`);
+    await open('/users');
+    await b.waitFor(
+      `document.querySelector('.apitab.on')?.textContent.includes('/users') && document.querySelectorAll('.apinode').length >= 12`,
+    );
+    assert.deepEqual(await tabs(), ['All groups 6', '/orders 6', '/users 6']);
+    // closing the tab on show goes back to all groups
+    await b.click('.apitab.on .x');
+    await b.waitFor(`document.querySelectorAll('.apigroup').length === 6`);
+    assert.deepEqual(await tabs(), ['All groups 6', '/orders 6']);
+    // a pick from the search box opens the group the endpoint is in
+    await b.type('.search input', 'DELETE /api/billing');
+    await b.waitFor(`document.querySelector('.results .hit')`);
+    await b.key('Enter');
+    await b.waitFor(
+      `document.querySelector('.apitab.on')?.textContent.includes('/billing') && [...document.querySelectorAll('.apinode .t')].some(t => t.textContent.includes('DELETE'))`,
+    );
+    assert.deepEqual(await tabs(), ['All groups 6', '/orders 6', '/billing 6']);
+  },
+);
+
+test(
+  'API page boxes are short: file names (the whole path on hover), a count of callers instead of a path, columns beside what they are wired to, and the legend is behind a ?',
+  { skip },
+  async () => {
+    await fresh(`${manyapi}/?tab=api&start=0`, `document.querySelector('.apigroup')`);
+    await b.eval(`[...document.querySelectorAll('.apigroup')].find(g => g.textContent.includes('/orders')).click()`);
+    await b.waitFor(`document.querySelectorAll('.apinode').length >= 12`);
+    await sleep(500);
+    // a box by what it shows: an endpoint is its method and its path ("GET/orders"), the others their title
+    const box = (text: string) =>
+      `[...document.querySelectorAll('.apinode')].find(n => n.querySelector('.t').textContent.trim() === ${JSON.stringify(text)})`;
+    // a caller: the file name only, the path in the tooltip; no language word
+    assert.equal(await b.eval(`${box('client.ts')}.querySelector('.s')`), null, 'no "typescript" line');
+    assert.match(await b.eval<string>(`${box('client.ts')}.title`), /^web\/client\.ts/);
+    // a handler: its name, and the file name (not the folder) under it, the path in the tooltip
+    assert.equal(await b.eval(`${box('list_orders')}.querySelector('.s').textContent`), 'server.py');
+    assert.match(await b.eval<string>(`${box('list_orders')}.title`), /^svc\/server\.py/);
+    // an endpoint: no path line, a count of callers, the whole path in the tooltip
+    assert.equal(await b.eval(`${box('GET/')}.querySelector('.s').textContent`), '1 caller');
+    assert.equal(await b.eval(`${box('DELETE/{}')}.querySelector('.s')`), null, 'nothing is said when nobody calls it');
+    assert.match(await b.eval<string>(`${box('POST/')}.title`), /^\/api\/orders/);
+    // each handler sits beside its endpoint (not stacked from the top)
+    const tops = await b.eval<number[]>(
+      `[${box('GET/{}')}, ${box('get_orders')}].map(n => Math.round(n.getBoundingClientRect().top))`,
+    );
+    assert.ok(Math.abs(tops[0] - tops[1]) <= 8, `endpoint and handler are level: ${tops}`);
+    // long file and handler names stay on one line with an ellipsis; an endpoint's path may wrap, but only at / or -
+    assert.deepEqual(
+      await b.eval(
+        `(() => { const s = getComputedStyle(${box('list_orders')}.querySelector('.t')); return [s.textOverflow, s.whiteSpace]; })()`,
+      ),
+      ['ellipsis', 'nowrap'],
+    );
+    assert.equal(await b.eval(`getComputedStyle(${box('GET/')}.querySelector('.t')).wordBreak`), 'normal');
+    // the legend is behind a ?
+    assert.equal(await b.eval(`!!document.querySelector('.apihelp')`), false);
+    await b.click('.apihelp-btn');
+    assert.match(
+      await b.eval<string>(`document.querySelector('.apihelp').innerText`),
+      /Solid line[\s\S]*inferred[\s\S]*Red dashed box/,
+    );
+    await b.click('.apihelp-btn');
+    assert.equal(await b.eval(`!!document.querySelector('.apihelp')`), false);
+  },
+);
+
+test(
+  'API page, a big group tab: a header per resource (with its count) that folds its endpoints; the rest are under "Other endpoints"',
+  { skip },
+  async () => {
+    await fresh(`${subres}/?tab=api&start=0`, `document.querySelector('.apigroup')`);
+    await b.eval(`[...document.querySelectorAll('.apigroup')].find(g => g.textContent.includes('/auth')).click()`);
+    await b.waitFor(`document.querySelectorAll('.subhead').length > 0`);
+    const heads = () =>
+      b.eval<string[]>(
+        `[...document.querySelectorAll('.subhead')].map(h => h.querySelector('.sname').textContent + '=' + h.querySelector('.scount').textContent)`,
+      );
+    assert.deepEqual(await heads(), ['/me=3', '/permissions=2', '/roles=6', 'Other endpoints=5']);
+    const shown = () => b.eval<number>(`document.querySelectorAll('.apinode.ep').length`);
+    assert.equal(await shown(), 16, 'all 16 endpoints of /auth show');
+    // a header folds its endpoints (and the callers and handlers wired only to them)
+    await b.eval(`[...document.querySelectorAll('.subhead')].find(h => h.textContent.includes('/roles')).click()`);
+    await b.waitFor(`document.querySelectorAll('.apinode.ep').length === 10`);
+    assert.equal(
+      await b.eval(`[...document.querySelectorAll('.apinode .t')].some(t => t.textContent.includes('assign'))`),
+      false,
+      'the /roles endpoints are gone',
+    );
+    assert.deepEqual(await heads(), ['/me=3', '/permissions=2', '/roles=6', 'Other endpoints=5'], 'the header stays');
+    await b.eval(`[...document.querySelectorAll('.subhead')].find(h => h.textContent.includes('/roles')).click()`);
+    await b.waitFor(`document.querySelectorAll('.apinode.ep').length === 16`);
+    // a small tab has no headers
+    await b.click('.apitab', 'All groups');
+    await b.eval(`[...document.querySelectorAll('.apigroup')].find(g => g.textContent.includes('/items')).click()`);
+    await b.waitFor(`document.querySelectorAll('.apinode.ep').length === 3`);
+    assert.equal(await b.eval(`document.querySelectorAll('.subhead').length`), 0);
   },
 );

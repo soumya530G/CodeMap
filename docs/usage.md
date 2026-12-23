@@ -38,7 +38,7 @@ On the canvas toolbar: **Undo**, **🔭 Visualize all** (opens every file the bo
 ![The code panel](screenshots/code-drawer.png)
 
 **API.** Client files on the left, endpoints in the middle, the server code that handles them on the right. Calls that match no route, and calls to other
-services, are shown too.
+services, are shown too. A project with many endpoints (more than 15) starts as a page of **groups** instead (`/orders`, `/users`, … with a count and the methods in each, grouped by the first part of the path, whatever the framework); click a group to open it as a tab of its own, with its callers and handlers, and use the tabs at the top to go between groups or back to **All groups**. A big group (more than 12 endpoints) has a header per resource inside its tab (`/roles`, `/permissions`, …) that you can fold. Picking an endpoint in the search box opens its group.
 
 ![The API view](screenshots/api.png)
 

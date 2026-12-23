@@ -321,3 +321,26 @@ test('a variable whose type is written in an annotation is a sure link inside th
   assert.equal(e('file:ui.ts', 'sym:widget.ts#Widget.render')?.confidence, 'exact', 'w: Widget, in show()');
   assert.equal(e('file:ui.ts', 'sym:widget.ts#Widget.dispose')?.confidence, 'heuristic', 'an untyped `w` in other()');
 });
+
+test('api: a call through a client with any name is a call, not a route handled by the client file', async () => {
+  const g = await analyze('test/fixtures/clientcalls');
+  const ep = (name: string) => g.nodes.find((n) => n.kind === 'endpoint' && n.name === name);
+  const handlersOf = (name: string) =>
+    g.edges.filter((e) => e.kind === 'handles' && e.from === ep(name)?.id).map((e) => e.to);
+  const callersOf = (name: string) =>
+    g.edges.filter((e) => e.kind === 'calls' && e.to === ep(name)?.id).map((e) => e.from);
+  // the real route is handled by the server, and only by the server
+  assert.deepEqual(handlersOf('POST /auth/login'), ['sym:server/app.js#login']);
+  assert.deepEqual(callersOf('POST /auth/login'), ['file:web/api-client.ts'], 'authApi.post(url, payload) is a caller');
+  // calls with no route behind them: callers only, never handled by the client file
+  for (const name of ['PUT /auth/profile', 'POST /auth/note', 'POST /auth/literal']) {
+    assert.ok(ep(name), `${name} is found`);
+    assert.deepEqual(handlersOf(name), [], `${name} is not handled by the client`);
+    assert.deepEqual(callersOf(name), ['file:web/api-client.ts'], `${name} is called by the client`);
+    assert.equal(ep(name)!.symKind, 'unmatched');
+  }
+  // server code written the Express way is still a route (a router with "api" in its name too)
+  assert.deepEqual(handlersOf('GET /api/items'), ['sym:server/app.js#listItems']);
+  assert.ok(ep('GET /api/inline'), 'an inline handler is a route');
+  assert.equal(ep('GET /api/inline')!.symKind, 'route');
+});

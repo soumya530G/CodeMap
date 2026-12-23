@@ -8,12 +8,14 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ### Added
 
+- **API page: groups for big projects.** Above 15 endpoints the API view starts as a page of groups (by the first part of the path: `/orders`, `/users`, …, with the count and methods), and a click opens a group as a tab of its own with its callers and handlers. In a big tab (more than 12 endpoints) a header per resource (`/roles · 6`, `/permissions · 2`, one-offs under "Other endpoints") can be folded. Works for any framework, since it reads only the endpoint paths. Smaller projects look as before.
 - **Click a line** between two boxes to light it and the two boxes it joins; the other lines fade. Click it again, or the background, to put it back.
 - **Markdown and text files open in the code panel** (`.md`, `.markdown`, `.txt`), and the MCP `read_code` tool reads them too. Markdown opens drawn (tables, lists, quotes and code included; images and raw HTML are not shown or run), with a Preview / Raw switch; text files open as plain text. Before, they showed in the Tree but could not be opened. Settings files (`.toml`, `.yaml`, `.json`, `.env`) stay closed on purpose.
 - A chevron button in the bottom-right corner folds away the round buttons (Notes, AI, Compare changes, Link a repo, Center all) and brings them back; the choice is remembered. Center all and Notes now sit in a row to the left of that button.
 
 ### Changed
 
+- **API page boxes are lighter.** A file shows its name (the whole path when you point at it), an endpoint shows a count ("2 callers") instead of its handler's path, and in the groups the start every route shares (`/api/v1`) and the group's own start (`/auth`) are left out of the paths, so `/api/v1/auth/login` in the `/auth` tab reads `/login`. Handlers and callers sit beside the endpoints they are wired to, so most lines run straight. The count pill shows only when something calls the endpoint, and long file and handler names are cut with an ellipsis (the whole name shows on hover). The legend moved behind a **?** button.
 - The command line and the AI (MCP) answers now say `[inferred]` instead of `[best guess]`, matching the page.
 - **Notes** preview now draws Markdown the same way as the code panel does, so tables, numbered lists and quotes work in notes too (`[[file:line]]` links and checklists still work).
 - **Tidy up** (and **open all**) now keep every line clear of boxes that are not its ends, so a line no longer seems to connect to a box it merely passes behind.
@@ -28,6 +30,7 @@ All notable changes are documented here. Format follows [Keep a Changelog](https
 
 ### Fixed
 
+- **A call through an HTTP client with any name is no longer read as a server route.** `authApi.post('/auth/login', payload)` (or a client made with `axios.create(...)`, or a call whose last argument is a request body) used to show the client file under "Who handles it" and hid the real caller. Express-style routes, including `apiRouter.get('/x', handler)`, are unchanged.
 - **Tidy up** and **open all** now leave room for the round buttons at the bottom right, so boxes no longer end up under them in a narrow window.
 - **Center all** was hidden behind the code panel (and behind the Notes panel) when either was open.
 - For a linked repository, the Tree's root folder now carries the repository's name instead of the cache folder's name (`tree`).

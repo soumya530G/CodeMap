@@ -7,6 +7,11 @@ Ideas parked for later. Not planned, not scheduled.
 - Django (`urls.py` `path()` / `re_path()`), Spring (`@GetMapping`), Next.js file-based routes, Rails, Laravel.
 - Estimated ~10–15k tokens each.
 
+## API page: group names from the code's router structure
+
+- Use each framework's own grouping (FastAPI `APIRouter(prefix, tags)`, echo/chi groups, Flask blueprints, Express routers) for better group names on the API page. The page already groups by shared path prefix, then by handler file, and an OpenAPI spec file covers frameworks we do not detect, so this only polishes names.
+- Not worth hand-writing per framework. If built, keep it as data: tree-sitter query files (`.scm`) on the parser we already ship, one small file per framework. Other options looked at: ast-grep (`@ast-grep/napi`, a new native dependency), Semgrep rule packs and OWASP Noir (separate heavy tools, not embeddable).
+
 ## More languages
 
 - Java, Rust, C/C++ extractors + import resolvers (tree-sitter grammars exist in `tree-sitter-wasms`).
